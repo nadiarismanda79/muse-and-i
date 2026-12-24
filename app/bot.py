@@ -16,7 +16,9 @@ import time
 from pyrogram import Client, filters
 from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram.handlers import PreCheckoutQueryHandler
+from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
+                            LabeledPrice, Message)
 
 from .config import Config
 from .db import DB
@@ -34,7 +36,7 @@ ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 def parse_options(args: list[str]) -> dict:
     """--expires 7d --max 100 --password rahasia --once --force --label teks --alias nama"""
     opts = {"expires": None, "max": None, "password": None,
-            "once": False, "force": False, "label": None, "alias": None}
+            "once": False, "force": False, "label": None, "alias": None, "price": None}
     i = 0
     while i < len(args):
         a = args[i]
@@ -42,10 +44,10 @@ def parse_options(args: list[str]) -> dict:
             opts["once"], opts["max"] = True, 1
         elif a == "--force":
             opts["force"] = True
-        elif a in ("--expires", "--max", "--password", "--label", "--alias") and i + 1 < len(args):
+        elif a in ("--expires", "--max", "--password", "--label", "--alias", "--price") and i + 1 < len(args):
             i += 1
             key = a[2:]
-            opts[key] = int(args[i]) if key == "max" else args[i]
+            opts[key] = int(args[i]) if key in ("max", "price") else args[i]
         i += 1
     return opts
 
@@ -96,6 +98,9 @@ def build_client(cfg: Config) -> Client:
 
     warned_channels: set[int] = set()
 
+    def is_premium(user_id: int) -> bool:
+        return user_id in cfg.admin_ids or db.is_premium(user_id)
+
     def required_now() -> list[int]:
         return required_channels(cfg.force_sub_fixed, cfg.force_sub_pool,
                                  cfg.force_sub_active, cfg.force_sub_rotate_days,
@@ -109,6 +114,8 @@ def build_client(cfg: Config) -> Client:
         hari. Izin hanya berlaku untuk channel yang ditugaskan saat lolos,
         jadi rotasi tidak mengganggu pengguna lama.
         """
+        if is_premium(user_id):
+            return []  # premium & admin bebas force-subscribe
         required = required_now()
         if not required:
             return []
@@ -167,7 +174,7 @@ def build_client(cfg: Config) -> Client:
             hash_token(token), msg.from_user.id, items,
             expires_at=expires_at, max_downloads=opts["max"],
             password_hash=hash_password(opts["password"]) if opts["password"] else None,
-            label=opts["label"], alias=alias)
+            label=opts["label"], alias=alias, price_stars=opts.get("price"))
         url = await deep_link(alias or token)
         lines = [f"🔗 {url}",
                  f"📦 {len(items)} file • ⏳ {format_duration(ttl)}"]
@@ -177,6 +184,8 @@ def build_client(cfg: Config) -> Client:
             lines.append("🔐 Dilindungi password")
         if alias:
             lines.append(f"🏷️ Alias: `{alias}`")
+        if opts.get("price"):
+            lines.append(f"⭐ Harga: {opts['price']} Stars (dibayar pembeli di bot)")
         return "\n".join(lines), url
 
     async def reply_link(msg: Message, items, opts, video: bool = False) -> None:
@@ -260,6 +269,16 @@ def build_client(cfg: Config) -> Client:
         if link["max_downloads"] and link["downloads"] >= link["max_downloads"]:
             await msg.reply("🚫 Kuota unduh link ini sudah habis.")
             return
+        if link["bound_user_id"] and link["bound_user_id"] != msg.from_user.id:
+            await msg.reply("🔒 Link pribadi ini hanya untuk pembelinya.")
+            return
+        paid_ok = (msg.from_user.id in cfg.admin_ids
+                   or db.has_purchased(msg.from_user.id, link["id"])
+                   or (cfg.premium_includes_paid_links
+                       and db.is_premium(msg.from_user.id)))
+        if link["price_stars"] and not paid_ok:
+            await send_link_invoice(msg, link)
+            return
         missing = await force_sub_ok(msg.from_user.id)
         if missing:
             buttons = []
@@ -280,15 +299,126 @@ def build_client(cfg: Config) -> Client:
             return
         await gate_or_deliver(msg, link)
 
-    async def gate_or_deliver(msg: Message, link) -> None:
-        if cfg.ads_enabled and cfg.ads_links and cfg.ads_count > 0:
-            pending_delivery[msg.from_user.id] = link["token_hash"]
+    async def gate_or_deliver(msg: Message, link, user=None) -> None:
+        user = user or msg.from_user
+        if (cfg.ads_enabled and cfg.ads_links and cfg.ads_count > 0
+                and not is_premium(user.id)):
+            pending_delivery[user.id] = link["token_hash"]
             await msg.reply(
                 "✅ File siap dibuka. Tekan tombol **🎬 Buka Konten** di bawah "
                 "untuk mengambilnya.",
                 reply_markup=InlineKeyboardMarkup(access_buttons(cfg)))
             return
         await deliver(msg, link)
+
+    # --- Fase 2: Toko (Telegram Stars) -----------------------------------
+    async def send_link_invoice(msg: Message, link) -> None:
+        name = link["label"] or link["alias"] or f"File #{link['id']}"
+        await app.send_invoice(
+            msg.chat.id, title=f"⭐ {name}"[:32],
+            description=(f"Akses file ini seharga {link['price_stars']} "
+                         "Telegram Stars. Setelah membayar, file langsung "
+                         "terkirim dan kamu menerima link pribadi."),
+            currency="XTR",
+            prices=[LabeledPrice(name[:32], int(link["price_stars"]))],
+            payload=f"link:{link['id']}",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    f"⭐⭐ Atau Premium {cfg.premium_days} hari "
+                    f"({cfg.premium_price_stars} Stars) — semua file bebas",
+                    callback_data="buy_premium")]]))
+
+    async def send_premium_invoice(chat_id: int) -> None:
+        await app.send_invoice(
+            chat_id, title="⭐ Premium muse-and-i",
+            description=(f"Premium {cfg.premium_days} hari: bebas join channel, "
+                         "bebas tombol sponsor"
+                         + (", dan semua link berbayar termasuk."
+                            if cfg.premium_includes_paid_links else ".")),
+            currency="XTR",
+            prices=[LabeledPrice("Premium", cfg.premium_price_stars)],
+            payload="premium")
+
+    async def pre_checkout(_, query):
+        payload = query.invoice_payload or ""
+        ok = payload == "premium" or (
+            payload.startswith("link:")
+            and payload[5:].isdigit()
+            and db.conn.execute("SELECT 1 FROM links WHERE id=? AND revoked=0",
+                                (int(payload[5:]),)).fetchone() is not None)
+        await app.answer_pre_checkout_query(
+            query.id, success=bool(ok),
+            error=None if ok else "Produk tidak tersedia lagi.")
+
+    app.add_handler(PreCheckoutQueryHandler(pre_checkout))
+
+    @app.on_message(filters.successful_payment & filters.private)
+    async def paid(_, msg: Message):
+        pay = msg.successful_payment
+        payload = pay.invoice_payload or ""
+        user = msg.from_user
+        db.upsert_user(user.id, user.username, user.first_name)
+        if payload == "premium":
+            if not db.record_purchase(user.id, None, pay.total_amount,
+                                      pay.telegram_payment_charge_id):
+                return
+            until = db.grant_premium(user.id, cfg.premium_days)
+            await msg.reply(
+                f"🎉 **Premium aktif** sampai "
+                f"{time.strftime('%d %b %Y', time.localtime(until))}. "
+                "Bebas join channel, bebas sponsor. Selamat menikmati!")
+            try:
+                await app.send_message(cfg.owner_id,
+                    f"💰 Premium dibeli @{user.username or user.id} "
+                    f"({pay.total_amount} Stars).")
+            except Exception:
+                pass
+            return
+        if payload.startswith("link:") and payload[5:].isdigit():
+            link_id = int(payload[5:])
+            if not db.record_purchase(user.id, link_id, pay.total_amount,
+                                      pay.telegram_payment_charge_id):
+                return
+            link = db.conn.execute("SELECT * FROM links WHERE id=?",
+                                   (link_id,)).fetchone()
+            if not link:
+                await msg.reply("Pembayaran diterima, tapi file tidak ditemukan. "
+                                "Hubungi admin.")
+                return
+            # Link pribadi per pembeli: terikat akunnya, tidak bisa dibagi.
+            items = [(r["message_id"], r["file_unique_id"], r["caption"])
+                     for r in db.link_items(link_id)]
+            token = new_token()
+            db.create_link(hash_token(token), link["created_by"], items,
+                           expires_at=link["expires_at"],
+                           label=link["label"], bound_user_id=user.id)
+            await msg.reply(
+                "✅ Pembayaran diterima! Ini link pribadimu (hanya bekerja "
+                f"untuk akunmu):\n🔗 {await deep_link(token)}")
+            await deliver(msg, link, user=user)
+            try:
+                await app.send_message(cfg.owner_id,
+                    f"💰 Link #{link_id} dibeli @{user.username or user.id} "
+                    f"({pay.total_amount} Stars).")
+            except Exception:
+                pass
+
+    @app.on_callback_query(filters.regex("^buy_premium$"))
+    async def buy_premium_button(_, query):
+        await query.answer()
+        await send_premium_invoice(query.message.chat.id)
+
+    @app.on_message(filters.command("premium") & filters.private)
+    async def premium_cmd(_, msg: Message):
+        db.upsert_user(msg.from_user.id, msg.from_user.username,
+                       msg.from_user.first_name)
+        if db.is_premium(msg.from_user.id):
+            until = db.premium_until(msg.from_user.id)
+            await msg.reply(
+                f"⭐ Kamu Premium sampai "
+                f"{time.strftime('%d %b %Y', time.localtime(until))}. "
+                "Beli lagi untuk memperpanjang:")
+        await send_premium_invoice(msg.chat.id)
 
     # --- user commands -------------------------------------------------
     @app.on_message(filters.command("start") & filters.private)
@@ -420,7 +550,7 @@ def build_client(cfg: Config) -> Client:
         await reply_link(msg, items, opts, video=batch_video)
 
     @app.on_message(filters.private & admin & ~filters.command(
-        ["start", "help", "ping", "menu", "genlink", "batch", "links", "revoke",
+        ["start", "help", "ping", "menu", "premium", "genlink", "batch", "links", "revoke",
          "extend", "stats", "users", "ban", "unban", "broadcast", "search"]))
     async def admin_upload(_, msg: Message):
         if msg.text and msg.text.startswith("/"):
@@ -488,7 +618,10 @@ def build_client(cfg: Config) -> Client:
         await msg.reply(
             f"📊 **Statistik**\n👥 User: {s['users']}\n🔗 Link aktif: {s['links']}\n"
             f"📦 File tersimpan: {s['files']}\n⬇️ Total unduh: {s['downloads']}\n"
-            f"⏱️ Uptime: {up // 3600}j {(up % 3600) // 60}m")
+            f"⏱️ Uptime: {up // 3600}j {(up % 3600) // 60}m\n"
+            f"💰 Penjualan: {db.sales_stats()['purchases']}x "
+            f"({db.sales_stats()['stars']} Stars) • "
+            f"⭐ Premium aktif: {db.sales_stats()['premium_users']}")
 
     @app.on_message(filters.command(["ban", "unban"]) & filters.private & admin)
     async def ban(_, msg: Message):
@@ -528,7 +661,7 @@ def build_client(cfg: Config) -> Client:
 
     # --- password replies from non-admins --------------------------------
     @app.on_message(filters.private & filters.text & ~admin
-                    & ~filters.command(["start", "help", "ping"]))
+                    & ~filters.command(["start", "help", "ping", "premium"]))
     async def password_reply(_, msg: Message):
         token_hash = pending_password.pop(msg.from_user.id, None)
         if not token_hash:
@@ -572,7 +705,7 @@ HELP_TEXT = """📖 **Bantuan**
 **Umum**
 /start — mulai / ambil file dari link
 /help — panduan ini
-/ping — cek bot aktif
+/ping — cek bot aktif\n/premium — beli/perpanjang Premium (Telegram Stars)
 
 **Admin**
 Kirim/forward file ke bot → otomatis dibuatkan link
