@@ -46,6 +46,18 @@ class Config:
     ads_count: int = 2
     ads_links: list[str] = field(default_factory=list)
     ads_button_text: str = "📣 Sponsor — kunjungi di sini"
+    # Fase 1: rotasi force-subscribe
+    force_sub_pool: list[int] = field(default_factory=list)
+    force_sub_fixed: list[int] = field(default_factory=list)
+    force_sub_active: int = 2
+    force_sub_rotate_days: int = 3
+    force_sub_mode: str = "balanced"  # strict | balanced | loose
+    force_sub_recheck_hours: float = 6
+    force_sub_lock_days: int = 30
+    # Fase 1: manajer
+    notify_downloads: bool = True
+    expiry_reminder_hours: float = 24
+    qr_enabled: bool = True
 
     @property
     def admin_ids(self) -> set[int]:
@@ -84,4 +96,16 @@ class Config:
             ads_count=max(0, min(10, int(os.getenv("ADS_COUNT", "2")))),
             ads_links=_urls(os.getenv("ADS_LINKS", "")),
             ads_button_text=os.getenv("ADS_BUTTON_TEXT", cls.ads_button_text),
+            force_sub_pool=_ids(os.getenv("FORCE_SUB_POOL", "")),
+            force_sub_fixed=_ids(os.getenv("FORCE_SUB_FIXED", "")),
+            force_sub_active=max(0, int(os.getenv("FORCE_SUB_ACTIVE", "2"))),
+            force_sub_rotate_days=max(1, int(os.getenv("FORCE_SUB_ROTATE_DAYS", "3"))),
+            force_sub_mode=(os.getenv("FORCE_SUB_MODE", "balanced").lower()
+                            if os.getenv("FORCE_SUB_MODE", "balanced").lower()
+                            in ("strict", "balanced", "loose") else "balanced"),
+            force_sub_recheck_hours=float(os.getenv("FORCE_SUB_RECHECK_HOURS", "6")),
+            force_sub_lock_days=max(1, int(os.getenv("FORCE_SUB_LOCK_DAYS", "30"))),
+            notify_downloads=_bool(os.getenv("NOTIFY_DOWNLOADS"), True),
+            expiry_reminder_hours=float(os.getenv("EXPIRY_REMINDER_HOURS", "24")),
+            qr_enabled=_bool(os.getenv("QR_ENABLED"), True),
         )
