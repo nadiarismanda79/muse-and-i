@@ -70,3 +70,40 @@ class RateLimitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Phase1Test(unittest.TestCase):
+    def test_rotation_cycles_through_pool(self):
+        from app.rotation import active_pool_channels, required_channels
+        pool = list(range(10))
+        day = 86400
+        seen = [active_pool_channels(pool, 2, 3, now=d * day) for d in (0, 3, 6, 9, 12)]
+        self.assertEqual(seen[0], [0, 1])
+        self.assertEqual(seen[1], [2, 3])
+        self.assertEqual(sorted(c for pair in seen for c in pair), pool)
+        # periode sama -> hasil sama (restart-safe)
+        self.assertEqual(active_pool_channels(pool, 2, 3, now=day),
+                         active_pool_channels(pool, 2, 3, now=2 * day))
+        self.assertEqual(required_channels([-1], pool, 2, 3, [], now=0), [-1, 0, 1])
+        self.assertEqual(required_channels([], [], 2, 3, [5, 6]), [5, 6])
+
+    def test_alias_and_force_sub_pass(self):
+        db = DB(":memory:")
+        lid = db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
+                             alias="Ebook-Bisnis")
+        self.assertEqual(db.get_link_by_alias("ebook-bisnis")["id"], lid)
+        self.assertTrue(db.alias_taken("EBOOK-BISNIS"))
+        db.set_force_sub_pass(42, [1, 2], int(time.time()) + 3600)
+        row = db.get_force_sub_pass(42)
+        self.assertEqual(row["channels"], "1,2")
+        db.clear_force_sub_pass(42)
+        self.assertIsNone(db.get_force_sub_pass(42))
+
+    def test_expiring_links(self):
+        db = DB(":memory:")
+        db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
+                       expires_at=int(time.time()) + 3600)
+        rows = db.expiring_links(24 * 3600)
+        self.assertEqual(len(rows), 1)
+        db.mark_expiry_reminded(rows[0]["id"])
+        self.assertEqual(db.expiring_links(24 * 3600), [])
