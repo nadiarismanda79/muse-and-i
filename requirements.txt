@@ -1,4 +1,10 @@
-pyrofork==2.3.38
-TgCrypto>=1.2.5,<2
-python-dotenv>=1.0,<2
-segno>=1.6,<2
+# Semua versi dikunci persis (termasuk dependensi transitif) supaya
+# build hari ini dan bulan depan menghasilkan lingkungan yang sama.
+# TgCrypto SENGAJA tidak dipakai: tidak ada wheel untuk Python 3.12 dan
+# proyeknya tidak terawat; Pyrogram memakai fallback pure-Python (pyaes).
+pyrofork==2.3.69
+pyaes==1.6.1
+pymediainfo-pyrofork==6.0.2
+PySocks==1.7.1
+python-dotenv==1.2.4
+segno==1.6.6
