@@ -12,6 +12,7 @@ import time
 def active_pool_channels(pool: list[int], active: int, rotate_days: int,
                          now: int | None = None) -> list[int]:
     """Ambil `active` channel dari `pool`, bergilir setiap `rotate_days` hari."""
+    pool = list(dict.fromkeys(pool))
     if not pool or active <= 0:
         return []
     active = min(active, len(pool))
