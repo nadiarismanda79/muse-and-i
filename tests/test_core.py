@@ -107,3 +107,31 @@ class Phase1Test(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         db.mark_expiry_reminded(rows[0]["id"])
         self.assertEqual(db.expiring_links(24 * 3600), [])
+
+
+class Phase2Test(unittest.TestCase):
+    def test_premium_and_purchase(self):
+        db = DB(":memory:")
+        db.upsert_user(9, "buyer", "Buyer")
+        self.assertFalse(db.is_premium(9))
+        until = db.grant_premium(9, 30)
+        self.assertTrue(db.is_premium(9))
+        until2 = db.grant_premium(9, 30)  # memperpanjang, bukan reset
+        self.assertGreater(until2, until)
+        lid = db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
+                             price_stars=50)
+        self.assertFalse(db.has_purchased(9, lid))
+        self.assertTrue(db.record_purchase(9, lid, 50, "charge-1"))
+        self.assertFalse(db.record_purchase(9, lid, 50, "charge-1"))  # duplikat
+        self.assertTrue(db.has_purchased(9, lid))
+        stats = db.sales_stats()
+        self.assertEqual(stats["stars"], 50)
+        self.assertEqual(stats["premium_users"], 1)
+
+    def test_bound_link(self):
+        db = DB(":memory:")
+        lid = db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
+                             bound_user_id=9)
+        row = db.conn.execute("SELECT bound_user_id FROM links WHERE id=?",
+                              (lid,)).fetchone()
+        self.assertEqual(row[0], 9)
