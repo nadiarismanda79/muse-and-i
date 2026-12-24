@@ -1,87 +1,283 @@
-# muse-and-i 🤖
+<div align="center">
 
-Bot Telegram file-sharing: admin kirim/forward file → bot menyalinnya ke
-database channel dan mengembalikan **deep link**. Siapa pun yang membuka link
-menerima salinan file-nya.
+# 🤖 muse-and-i
 
-Terinspirasi dari konsep [ndofox/teledrop-bot](https://github.com/ndofox/teledrop-bot),
-ditulis ulang dari nol dengan fitur tambahan:
+### Gudang file Telegram-mu. Satu link. Kendali penuh di tanganmu.
+### *Your Telegram file vault. One link. Total control in your hands.*
 
-| Fitur | teledrop-bot | muse-and-i |
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Telegram](https://img.shields.io/badge/Telegram-Bot-26A5E4?logo=telegram&logoColor=white)
+![SQLite](https://img.shields.io/badge/Database-SQLite%20built--in-003B57?logo=sqlite&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
+
+**[🇮🇩 Bahasa Indonesia](#-bahasa-indonesia) · [🇬🇧 English](#-english)**
+
+</div>
+
+---
+
+## 🇮🇩 Bahasa Indonesia
+
+### Berhenti mengunggah file yang sama berkali-kali. 🚫📤
+
+Kamu punya ebook, video, dokumen, atau koleksi file yang ingin dibagikan lewat
+Telegram — tapi setiap ada yang minta, kamu harus forward manual, file-nya
+bocor ke mana-mana, dan kamu tidak tahu siapa yang sudah mengambilnya.
+
+**muse-and-i mengubah semua itu.** Kirim file ke bot sekali saja. Bot
+menyimpannya di channel database pribadimu dan memberimu **satu link sakti**.
+Siapa pun yang membuka link itu langsung menerima file-nya — dengan syarat
+yang **kamu** tentukan: harus join channel-mu dulu, harus tahu password-nya,
+link-nya hangus dalam 7 hari, atau hanya boleh dipakai 100 kali. Kamu yang
+pegang kendali. Selalu.
+
+> 💡 Bayangkan: gudang file pribadi + petugas keamanan + kasir yang mencatat
+> setiap pengambilan — semuanya dalam satu bot Telegram yang kamu miliki sendiri.
+
+### ✨ Kenapa muse-and-i? Karena bot file-sharing biasa tidak cukup.
+
+Bot sejenis (seperti teledrop-bot) hanya bisa membuat link yang kedaluwarsa.
+**muse-and-i melangkah jauh lebih jauh:**
+
+| Fitur | Bot biasa | **muse-and-i** |
 |---|---|---|
-| Link kedaluwarsa + `/revoke` | ✅ | ✅ (durasi per-link: `30m`/`12h`/`7d`/`2w`/`never`) |
-| Batch banyak post satu link | ✅ | ✅ (sampai 501 post) |
-| Force-subscribe | 1 channel | **banyak channel** sekaligus |
-| Broadcast | ✅ | ✅ + laporan hasil & pembersihan user terblokir |
-| Auto-delete file terkirim | ✅ | ✅ persisten (tetap jalan setelah restart) |
-| Database | MongoDB (eksternal) | **SQLite bawaan** — deploy tanpa layanan tambahan |
-| Keamanan token | token tersimpan apa adanya | **hanya hash SHA-256 token yang disimpan** |
-| Password per-link | ❌ | ✅ (PBKDF2) |
-| Batas unduh / link sekali pakai | ❌ | ✅ `--max 100`, `--once` |
-| Statistik per-link | ❌ | ✅ jumlah unduh + user unik (`/links`) |
-| Perpanjang masa aktif | ❌ | ✅ `/extend` |
-| Cari file tersimpan | ❌ | ✅ `/search kata_kunci` |
-| Deteksi file duplikat | ❌ | ✅ via `file_unique_id` (`--force` untuk memaksa) |
-| Ban user + rate limit | ❌ | ✅ `/ban`, token-bucket per user |
-| Protect content | ❌ | ✅ opsional via env |
-| Test + CI | sebagian | ✅ unit test inti + GitHub Actions |
+| Link kedaluwarsa + cabut link | ✅ | ✅ masa aktif per-link: `30m` · `12h` · `7d` · `2w` · selamanya |
+| 🔐 **Password per-link** | ❌ | ✅ setiap link punya kunci sendiri |
+| 🎟️ **Batas unduh / sekali pakai** | ❌ | ✅ `--max 100`, `--once` — link hangus setelah dipakai |
+| 📊 **Statistik per-link** | ❌ | ✅ tahu persis berapa unduhan & berapa orang unik |
+| ⏳ **Perpanjang masa aktif** | ❌ | ✅ `/extend` — link populer tidak perlu dibuat ulang |
+| 🔍 **Cari file tersimpan** | ❌ | ✅ `/search` — temukan file lama dalam sekejap |
+| 👥 **Force-subscribe** | 1 channel | ✅ **banyak channel sekaligus** — channel-mu tumbuh otomatis |
+| 📦 **Batch** | ✅ | ✅ sampai **501 post dalam satu link** |
+| 🛡️ **Keamanan token** | tersimpan apa adanya | ✅ hanya hash SHA-256 — database bocor pun link tetap aman |
+| 🚫 **Ban + anti-spam** | ❌ | ✅ `/ban` dan rate-limit per user |
+| ♻️ **Deteksi duplikat** | ❌ | ✅ file sama tidak menumpuk dua kali |
+| 🗑️ **Auto-delete terkirim** | ✅ | ✅ persisten — tetap jalan walau bot restart |
+| 🔒 **Protect content** | ❌ | ✅ file tidak bisa di-forward/disimpan penerima |
+| 🗄️ **Database** | MongoDB eksternal | ✅ **SQLite bawaan** — nol layanan tambahan, nol biaya |
+| 📣 **Broadcast** | ✅ | ✅ + laporan hasil & pembersihan user terblokir |
 
-## Cara kerja
+### 🎯 Untuk siapa?
 
-1. Buat bot lewat [@BotFather](https://t.me/BotFather), ambil `BOT_TOKEN`.
-2. Ambil `API_ID`/`API_HASH` dari [my.telegram.org](https://my.telegram.org).
-3. Buat channel privat sebagai database, jadikan bot admin di sana,
-   catat ID-nya (format `-100xxxxxxxxxx`) sebagai `DB_CHANNEL`.
-4. (Opsional) Channel force-subscribe: jadikan bot admin, isi
-   `FORCE_SUB_CHANNELS` (pisahkan koma untuk banyak channel).
+- **Pengelola channel** — jadikan file sebagai magnet: "join channel untuk
+  mengunduh" bukan lagi janji kosong, tapi gerbang otomatis.
+- **Penjual ebook / kursus / file digital** — satu link per pembeli, berpassword,
+  berbatas unduh, tidak bisa di-forward. Produkmu, aturanmu.
+- **Komunitas & tim** — bagikan materi, arsip, dan dokumen tanpa mengotori
+  grup dan tanpa forward manual ke setiap anggota baru.
+- **Siapa pun yang lelah** mengunggah ulang file yang sama untuk keseratus kalinya.
 
-## Jalankan
+### 🚀 Cara pakai — semudah mengirim pesan
+
+1. **Kirim/forward file apa pun ke bot** → link langsung jadi.
+2. **Bagikan link-nya** di channel, grup, atau ke orang tertentu.
+3. **Penerima klik link** → bot mengirimkan file-nya, setelah syaratmu
+   (join channel / password) terpenuhi.
+4. **Pantau & kendalikan** — `/links` untuk statistik, `/revoke` untuk
+   mencabut link yang bocor, `/extend` untuk memperpanjang yang laris.
+
+Mau kontrol maksimal dalam satu perintah?
+
+```
+/genlink --expires 7d --max 100 --password rahasia123
+```
+
+Artinya: link hidup 7 hari, maksimal 100 kali unduh, wajib password.
+Satu baris. Kendali penuh. 🔥
+
+### ⚙️ Mulai dalam hitungan menit
 
 ```bash
 git clone https://github.com/nadiarismanda79/muse-and-i
 cd muse-and-i
 pip install -r requirements.txt
-cp .env.example .env   # isi semua REPLACE_*
+cp .env.example .env   # isi BOT_TOKEN, API_ID, API_HASH, OWNER_ID, DB_CHANNEL
 python main.py
 ```
 
-Atau Docker:
+Atau dengan Docker — satu perintah, selesai:
 
 ```bash
 docker compose up -d --build
 ```
 
-## Command
+Yang kamu butuhkan hanya: bot dari [@BotFather](https://t.me/BotFather),
+`API_ID`/`API_HASH` dari [my.telegram.org](https://my.telegram.org), dan satu
+channel privat sebagai database (jadikan bot admin di sana). Tanpa MongoDB,
+tanpa server database, tanpa biaya bulanan untuk layanan tambahan.
 
-**Umum:** `/start`, `/help`, `/ping`
+### 🕹️ Daftar perintah
 
-**Admin:**
+**Umum:** `/start` · `/help` · `/ping`
 
-| Command | Fungsi |
+| Perintah admin | Fungsi |
 |---|---|
 | *(kirim/forward file)* | Otomatis dibuatkan link |
-| `/genlink` | Reply file: `/genlink --expires 7d --max 100 --password rahasia --once` |
+| `/genlink --expires 7d --max 100 --password x --once` | Link dengan aturan khusus |
 | `/batch <awal> <akhir>` | Satu link untuk rentang post di database channel |
 | `/links` | 10 link terakhir + statistik unduh |
-| `/revoke <token\|link>` | Cabut link |
+| `/revoke <token\|link>` | Cabut link seketika |
 | `/extend <token\|link> 7d` | Perpanjang masa aktif |
 | `/search <kata>` | Cari file dari caption/nama |
 | `/stats` | Statistik bot |
-| `/ban` `/unban <user_id>` | Blokir/buka blokir user |
-| `/broadcast` | Reply pesan, atau `/broadcast teks` |
+| `/ban` · `/unban <user_id>` | Blokir / buka blokir user |
+| `/broadcast` | Umumkan ke semua pengguna bot |
 
-## Konfigurasi (`.env`)
+### 🔧 Konfigurasi
 
-Lihat `.env.example`. Yang penting: `DEFAULT_LINK_TTL` (default `7d`),
-`AUTO_DELETE_SECONDS` (0 = file terkirim tidak dihapus),
-`PROTECT_CONTENT` (true = file tidak bisa di-forward/disimpan user).
+Semua diatur lewat `.env` (lihat `.env.example`): `DEFAULT_LINK_TTL`,
+`AUTO_DELETE_SECONDS`, `PROTECT_CONTENT`, `FORCE_SUB_CHANNELS`, dan lainnya.
+⚠️ Jangan pernah commit `.env` — sudah masuk `.gitignore`.
 
-> ⚠️ Jangan pernah commit `.env` — file itu sudah masuk `.gitignore`.
-> Token link hanya disimpan sebagai hash, jadi link yang hilang tidak bisa
-> ditampilkan ulang; buat link baru dengan `--force` bila perlu.
+### ❓ Masih ragu?
 
-## Test
+- *"Ribet nggak setup-nya?"* — Lima nilai di `.env`, satu perintah jalan.
+  Docker bahkan lebih singkat.
+- *"Aman nggak?"* — Token link hanya disimpan sebagai hash, password di-hash
+  PBKDF2, ada ban + rate-limit, dan file bisa dibuat tidak bisa di-forward.
+- *"Mahal nggak?"* — Gratis dan open-source. Database-nya SQLite bawaan;
+  tidak ada layanan eksternal yang harus dibayar.
+- *"Kalau link bocor?"* — `/revoke`. Selesai dalam satu detik.
+
+**Tidak ada lagi alasan untuk forward file manual.** ⭐ Star repo ini, clone,
+dan biarkan bot yang bekerja untukmu.
+
+---
+
+## 🇬🇧 English
+
+### Stop uploading the same file over and over again. 🚫📤
+
+You have ebooks, videos, documents, or a whole file collection to share on
+Telegram — but every request means forwarding manually, your files leak
+everywhere, and you never know who actually grabbed them.
+
+**muse-and-i changes everything.** Send a file to the bot once. It stores it
+in your private database channel and hands you **one magic link**. Anyone who
+opens that link instantly receives the file — under rules **you** set: join
+your channel first, know the password, link expires in 7 days, or only 100
+downloads allowed. You hold the keys. Always.
+
+> 💡 Think of it as a private file vault + a security guard + a cashier who
+> logs every pickup — all inside one Telegram bot that you own.
+
+### ✨ Why muse-and-i? Because ordinary file-sharing bots aren't enough.
+
+Similar bots (like teledrop-bot) can only make expiring links.
+**muse-and-i goes far beyond:**
+
+| Feature | Ordinary bots | **muse-and-i** |
+|---|---|---|
+| Expiring links + revoke | ✅ | ✅ per-link lifetime: `30m` · `12h` · `7d` · `2w` · forever |
+| 🔐 **Per-link password** | ❌ | ✅ every link has its own key |
+| 🎟️ **Download limits / one-time links** | ❌ | ✅ `--max 100`, `--once` — the link burns after use |
+| 📊 **Per-link statistics** | ❌ | ✅ know exactly how many downloads & unique users |
+| ⏳ **Extend lifetime** | ❌ | ✅ `/extend` — popular links never need recreating |
+| 🔍 **Search stored files** | ❌ | ✅ `/search` — find old files in a blink |
+| 👥 **Force-subscribe** | 1 channel | ✅ **many channels at once** — grow your channels on autopilot |
+| 📦 **Batch links** | ✅ | ✅ up to **501 posts in a single link** |
+| 🛡️ **Token security** | stored as-is | ✅ SHA-256 hashes only — a leaked database leaks no links |
+| 🚫 **Ban + anti-spam** | ❌ | ✅ `/ban` and per-user rate limiting |
+| ♻️ **Duplicate detection** | ❌ | ✅ the same file never piles up twice |
+| 🗑️ **Auto-delete deliveries** | ✅ | ✅ persistent — survives bot restarts |
+| 🔒 **Protect content** | ❌ | ✅ recipients can't forward or save the file |
+| 🗄️ **Database** | external MongoDB | ✅ **built-in SQLite** — zero extra services, zero cost |
+| 📣 **Broadcast** | ✅ | ✅ + result report & blocked-user cleanup |
+
+### 🎯 Who is it for?
+
+- **Channel owners** — turn files into magnets: "join to download" stops being
+  an empty promise and becomes an automatic gate.
+- **Sellers of ebooks / courses / digital goods** — one password-protected,
+  download-limited, non-forwardable link per buyer. Your product, your rules.
+- **Communities & teams** — share materials and archives without flooding the
+  group or forwarding manually to every new member.
+- **Anyone tired** of re-uploading the same file for the hundredth time.
+
+### 🚀 How it works — as easy as sending a message
+
+1. **Send/forward any file to the bot** → your link is ready instantly.
+2. **Share the link** in your channel, group, or with specific people.
+3. **They click the link** → the bot delivers the file, once your conditions
+   (join channel / password) are met.
+4. **Monitor & control** — `/links` for statistics, `/revoke` to kill a leaked
+   link, `/extend` to keep a bestseller alive.
+
+Maximum control in a single command:
+
+```
+/genlink --expires 7d --max 100 --password secret123
+```
+
+That means: the link lives 7 days, allows at most 100 downloads, and requires
+a password. One line. Total control. 🔥
+
+### ⚙️ Up and running in minutes
 
 ```bash
-python -m unittest discover -s tests -v
+git clone https://github.com/nadiarismanda79/muse-and-i
+cd muse-and-i
+pip install -r requirements.txt
+cp .env.example .env   # fill in BOT_TOKEN, API_ID, API_HASH, OWNER_ID, DB_CHANNEL
+python main.py
 ```
+
+Or with Docker — one command and you're done:
+
+```bash
+docker compose up -d --build
+```
+
+All you need: a bot from [@BotFather](https://t.me/BotFather),
+`API_ID`/`API_HASH` from [my.telegram.org](https://my.telegram.org), and one
+private channel as the database (make the bot an admin there). No MongoDB,
+no database server, no monthly bill for extra services.
+
+### 🕹️ Commands
+
+**Everyone:** `/start` · `/help` · `/ping`
+
+| Admin command | What it does |
+|---|---|
+| *(send/forward a file)* | Link created automatically |
+| `/genlink --expires 7d --max 100 --password x --once` | Link with custom rules |
+| `/batch <start> <end>` | One link for a range of database-channel posts |
+| `/links` | Last 10 links + download statistics |
+| `/revoke <token\|link>` | Revoke a link instantly |
+| `/extend <token\|link> 7d` | Extend a link's lifetime |
+| `/search <keyword>` | Find files by caption/name |
+| `/stats` | Bot statistics |
+| `/ban` · `/unban <user_id>` | Block / unblock a user |
+| `/broadcast` | Announce to all bot users |
+
+### 🔧 Configuration
+
+Everything lives in `.env` (see `.env.example`): `DEFAULT_LINK_TTL`,
+`AUTO_DELETE_SECONDS`, `PROTECT_CONTENT`, `FORCE_SUB_CHANNELS`, and more.
+⚠️ Never commit `.env` — it's already in `.gitignore`.
+
+### ❓ Still hesitating?
+
+- *"Is setup complicated?"* — Five values in `.env`, one command to run.
+  Docker is even shorter.
+- *"Is it safe?"* — Link tokens are stored only as hashes, passwords are
+  PBKDF2-hashed, ban + rate limiting are built in, and files can be made
+  non-forwardable.
+- *"Is it expensive?"* — Free and open-source. The database is built-in
+  SQLite; there is no external service to pay for.
+- *"What if a link leaks?"* — `/revoke`. Done in one second.
+
+**There is no reason left to forward files manually.** ⭐ Star this repo,
+clone it, and let the bot do the work for you.
+
+---
+
+<div align="center">
+
+**muse-and-i** — *Satu link. Kendali penuh. Tanpa ribet.*
+*One link. Total control. Zero hassle.*
+
+Inspired by the concept of [ndofox/teledrop-bot](https://github.com/ndofox/teledrop-bot),
+rewritten from scratch with a whole new league of features.
+
+</div>
