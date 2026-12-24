@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 import time
 
@@ -46,6 +47,29 @@ def parse_options(args: list[str]) -> dict:
     return opts
 
 
+def is_video(msg) -> bool:
+    doc = getattr(msg, "document", None)
+    mime = getattr(doc, "mime_type", "") or ""
+    return bool(getattr(msg, "video", None) or getattr(msg, "video_note", None)
+                or mime.startswith("video/"))
+
+
+def access_buttons(cfg: Config, rng=random) -> list[list[InlineKeyboardButton]]:
+    """Content button interleaved with clearly-labelled sponsor buttons.
+
+    Sponsor buttons always carry the configured sponsor label so users can
+    tell them apart from the content button; only their position varies.
+    """
+    rows = [[InlineKeyboardButton("🎬 Buka Konten", callback_data="deliver")]]
+    if cfg.ads_enabled and cfg.ads_links and cfg.ads_count > 0:
+        links = [cfg.ads_links[i % len(cfg.ads_links)]
+                 for i in range(cfg.ads_count)]
+        for url in links:
+            rows.insert(rng.randint(0, len(rows)),
+                        [InlineKeyboardButton(cfg.ads_button_text, url=url)])
+    return rows
+
+
 def media_info(msg: Message) -> tuple[str | None, str | None]:
     media = (msg.document or msg.video or msg.audio or msg.photo
              or msg.animation or msg.voice or msg.video_note or msg.sticker)
@@ -58,6 +82,7 @@ def build_client(cfg: Config) -> Client:
     db = DB(cfg.database_path)
     limiter = RateLimiter(capacity=8, refill_per_second=0.4)
     pending_password: dict[int, str] = {}  # user_id -> token_hash
+    pending_delivery: dict[int, str] = {}  # user_id -> token_hash (ads gate)
     app = Client("muse-and-i", api_id=cfg.api_id, api_hash=cfg.api_hash,
                  bot_token=cfg.bot_token, in_memory=True)
     admin = filters.user(list(cfg.admin_ids))
@@ -77,10 +102,14 @@ def build_client(cfg: Config) -> Client:
                 missing.append(ch)
         return missing
 
-    async def make_link(msg: Message, items, opts) -> str:
+    async def make_link(msg: Message, items, opts, video: bool = False) -> str:
         token = new_token()
-        ttl = (parse_duration(opts["expires"]) if opts["expires"]
-               else cfg.default_link_ttl)
+        if opts["expires"]:
+            ttl = parse_duration(opts["expires"])
+        elif video:
+            ttl = cfg.video_link_ttl  # default: never expires
+        else:
+            ttl = cfg.default_link_ttl
         expires_at = int(time.time()) + ttl if ttl else None
         db.create_link(
             hash_token(token), msg.from_user.id, items,
@@ -109,7 +138,8 @@ def build_client(cfg: Config) -> Client:
         copied = await source.copy(cfg.db_channel)
         unique2, caption2 = media_info(copied)
         await msg.reply(await make_link(
-            msg, [(copied.id, unique2 or unique, caption2 or caption)], opts))
+            msg, [(copied.id, unique2 or unique, caption2 or caption)], opts,
+            video=is_video(source) or is_video(copied)))
 
     async def deliver(msg: Message, link) -> None:
         items = db.link_items(link["id"])
@@ -120,13 +150,16 @@ def build_client(cfg: Config) -> Client:
                 protect_content=cfg.protect_content)
             sent.append(m)
         db.record_download(link["id"], msg.from_user.id)
-        if cfg.auto_delete_seconds > 0:
-            delete_at = int(time.time()) + cfg.auto_delete_seconds
+        has_video = any(is_video(m) for m in sent)
+        delete_after = (cfg.video_auto_delete_seconds if has_video
+                        else cfg.auto_delete_seconds)
+        if delete_after > 0:
+            delete_at = int(time.time()) + delete_after
             for m in sent:
                 db.schedule_delete(m.chat.id, m.id, delete_at)
             await msg.reply(
                 f"⏱️ File akan terhapus otomatis dalam "
-                f"{format_duration(cfg.auto_delete_seconds)}. Simpan sekarang.")
+                f"{format_duration(delete_after)}. Simpan sekarang.")
 
     async def handle_token(msg: Message, token: str) -> None:
         if not valid_token_format(token):
@@ -160,6 +193,16 @@ def build_client(cfg: Config) -> Client:
             pending_password[msg.from_user.id] = link["token_hash"]
             await msg.reply("🔐 Link ini dilindungi password. Kirim password-nya:")
             return
+        await gate_or_deliver(msg, link)
+
+    async def gate_or_deliver(msg: Message, link) -> None:
+        if cfg.ads_enabled and cfg.ads_links and cfg.ads_count > 0:
+            pending_delivery[msg.from_user.id] = link["token_hash"]
+            await msg.reply(
+                "✅ File siap dibuka. Tekan tombol **🎬 Buka Konten** di bawah "
+                "untuk mengambilnya.",
+                reply_markup=InlineKeyboardMarkup(access_buttons(cfg)))
+            return
         await deliver(msg, link)
 
     # --- user commands -------------------------------------------------
@@ -185,6 +228,19 @@ def build_client(cfg: Config) -> Client:
     async def help_button(_, query):
         await query.message.reply(HELP_TEXT)
         await query.answer()
+
+    @app.on_callback_query(filters.regex("^deliver$"))
+    async def deliver_button(_, query):
+        await query.answer()
+        token_hash = pending_delivery.pop(query.from_user.id, None)
+        link = db.get_link(token_hash) if token_hash else None
+        if not link or link["revoked"]:
+            await query.message.reply("❌ Link tidak ditemukan atau sudah dicabut.")
+            return
+        if link["max_downloads"] and link["downloads"] >= link["max_downloads"]:
+            await query.message.reply("🚫 Kuota unduh link ini sudah habis.")
+            return
+        await deliver(query.message, link)
 
     @app.on_message(filters.command("help") & filters.private)
     async def help_cmd(_, msg: Message):
@@ -223,17 +279,19 @@ def build_client(cfg: Config) -> Client:
             await msg.reply("Maksimal 501 post per batch.")
             return
         items = []
+        batch_video = False
         async for m in app.get_chat_history(cfg.db_channel, limit=last - first + 1,
                                             offset_id=last + 1):
             if first <= m.id <= last and not m.empty:
                 unique, caption = media_info(m)
                 items.append((m.id, unique, caption))
+                batch_video = batch_video or is_video(m)
         items.sort()
         if not items:
             await msg.reply("Tidak ada post ditemukan pada rentang itu.")
             return
         opts = parse_options([a for a in args if not a.isdigit()])
-        await msg.reply(await make_link(msg, items, opts))
+        await msg.reply(await make_link(msg, items, opts, video=batch_video))
 
     @app.on_message(filters.private & admin & ~filters.command(
         ["start", "help", "ping", "genlink", "batch", "links", "revoke",
@@ -352,7 +410,7 @@ def build_client(cfg: Config) -> Client:
         link = db.get_link(token_hash)
         if link and link["password_hash"] and verify_password(msg.text.strip(),
                                                              link["password_hash"]):
-            await deliver(msg, link)
+            await gate_or_deliver(msg, link)
         else:
             await msg.reply("❌ Password salah. Buka lagi link-nya untuk mencoba lagi.")
 
