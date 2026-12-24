@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import pathlib
 import random
 import re
 import time
@@ -16,8 +17,9 @@ import time
 from pyrogram import Client, filters
 from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
-from pyrogram.handlers import PreCheckoutQueryHandler
+from pyrogram.handlers import InlineQueryHandler, PreCheckoutQueryHandler
 from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
+                            InlineQueryResultArticle, InputTextMessageContent,
                             LabeledPrice, Message)
 
 from .config import Config
@@ -36,7 +38,7 @@ ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 def parse_options(args: list[str]) -> dict:
     """--expires 7d --max 100 --password rahasia --once --force --label teks --alias nama"""
     opts = {"expires": None, "max": None, "password": None,
-            "once": False, "force": False, "label": None, "alias": None, "price": None}
+            "once": False, "force": False, "label": None, "alias": None, "price": None, "category": None, "tags": None}
     i = 0
     while i < len(args):
         a = args[i]
@@ -44,7 +46,7 @@ def parse_options(args: list[str]) -> dict:
             opts["once"], opts["max"] = True, 1
         elif a == "--force":
             opts["force"] = True
-        elif a in ("--expires", "--max", "--password", "--label", "--alias", "--price") and i + 1 < len(args):
+        elif a in ("--expires", "--max", "--password", "--label", "--alias", "--price", "--category", "--tags") and i + 1 < len(args):
             i += 1
             key = a[2:]
             opts[key] = int(args[i]) if key in ("max", "price") else args[i]
@@ -174,7 +176,8 @@ def build_client(cfg: Config) -> Client:
             hash_token(token), msg.from_user.id, items,
             expires_at=expires_at, max_downloads=opts["max"],
             password_hash=hash_password(opts["password"]) if opts["password"] else None,
-            label=opts["label"], alias=alias, price_stars=opts.get("price"))
+            label=opts["label"], alias=alias, price_stars=opts.get("price"),
+            category=opts.get("category"), tags=opts.get("tags"))
         url = await deep_link(alias or token)
         lines = [f"🔗 {url}",
                  f"📦 {len(items)} file • ⏳ {format_duration(ttl)}"]
@@ -186,6 +189,9 @@ def build_client(cfg: Config) -> Client:
             lines.append(f"🏷️ Alias: `{alias}`")
         if opts.get("price"):
             lines.append(f"⭐ Harga: {opts['price']} Stars (dibayar pembeli di bot)")
+        if opts.get("category") or opts.get("tags"):
+            lines.append(f"🗂️ Katalog: {opts.get('category') or 'Umum'}"
+                         + (f" • #{opts['tags'].replace(',', ' #')}" if opts.get("tags") else ""))
         return "\n".join(lines), url
 
     async def reply_link(msg: Message, items, opts, video: bool = False) -> None:
@@ -260,6 +266,9 @@ def build_client(cfg: Config) -> Client:
                 await msg.reply("Link tidak valid.")
                 return
             link = db.get_link(hash_token(token))
+        await open_link(msg, link, msg.from_user)
+
+    async def open_link(msg: Message, link, user) -> None:
         if not link or link["revoked"]:
             await msg.reply("❌ Link tidak ditemukan atau sudah dicabut.")
             return
@@ -269,17 +278,17 @@ def build_client(cfg: Config) -> Client:
         if link["max_downloads"] and link["downloads"] >= link["max_downloads"]:
             await msg.reply("🚫 Kuota unduh link ini sudah habis.")
             return
-        if link["bound_user_id"] and link["bound_user_id"] != msg.from_user.id:
+        if link["bound_user_id"] and link["bound_user_id"] != user.id:
             await msg.reply("🔒 Link pribadi ini hanya untuk pembelinya.")
             return
-        paid_ok = (msg.from_user.id in cfg.admin_ids
-                   or db.has_purchased(msg.from_user.id, link["id"])
+        paid_ok = (user.id in cfg.admin_ids
+                   or db.has_purchased(user.id, link["id"])
                    or (cfg.premium_includes_paid_links
-                       and db.is_premium(msg.from_user.id)))
+                       and db.is_premium(user.id)))
         if link["price_stars"] and not paid_ok:
             await send_link_invoice(msg, link)
             return
-        missing = await force_sub_ok(msg.from_user.id)
+        missing = await force_sub_ok(user.id)
         if missing:
             buttons = []
             for ch in missing:
@@ -294,7 +303,7 @@ def build_client(cfg: Config) -> Client:
                             reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
             return
         if link["password_hash"]:
-            pending_password[msg.from_user.id] = link["token_hash"]
+            pending_password[user.id] = link["token_hash"]
             await msg.reply("🔐 Link ini dilindungi password. Kirim password-nya:")
             return
         await gate_or_deliver(msg, link)
@@ -420,6 +429,100 @@ def build_client(cfg: Config) -> Client:
                 "Beli lagi untuk memperpanjang:")
         await send_premium_invoice(msg.chat.id)
 
+    # --- Fase 3: Katalog --------------------------------------------------
+    def catalog_title(row) -> str:
+        name = row["label"] or row["alias"] or f"File #{row['id']}"
+        price = f"⭐{row['price_stars']}" if row["price_stars"] else "🆓"
+        return f"{price} {name}"[:60]
+
+    async def show_catalog(msg: Message) -> None:
+        cats = db.catalog_categories()
+        if not cats:
+            await msg.reply("📚 Katalog masih kosong. Admin: buat link dengan "
+                            "`/genlink --category Video --tags anime,hd`.")
+            return
+        buttons = [[InlineKeyboardButton(f"🗂️ {c['name']} ({c['n']})",
+                                         callback_data=f"cat:{c['name']}"[:64])]
+                   for c in cats]
+        buttons.append([InlineKeyboardButton("🔥 Terlaris",
+                                             callback_data="cat:*")])
+        await msg.reply("📚 **Katalog** — pilih kategori, atau ketik "
+                        "`@bot kata_kunci` di chat mana pun untuk mencari.",
+                        reply_markup=InlineKeyboardMarkup(buttons))
+
+    @app.on_message(filters.command(["catalog", "katalog"]) & filters.private)
+    async def catalog_cmd(_, msg: Message):
+        db.upsert_user(msg.from_user.id, msg.from_user.username,
+                       msg.from_user.first_name)
+        await show_catalog(msg)
+
+    @app.on_callback_query(filters.regex("^cat:"))
+    async def catalog_category(_, query):
+        await query.answer()
+        name = query.data[4:]
+        rows = db.catalog_links(None if name == "*" else name)
+        if not rows:
+            await query.message.reply("Kategori ini kosong.")
+            return
+        buttons = [[InlineKeyboardButton(
+            catalog_title(r), callback_data=f"open:{r['id']}")] for r in rows]
+        await query.message.reply(
+            f"🗂️ **{'Terlaris' if name == '*' else name}** — tekan untuk membuka:",
+            reply_markup=InlineKeyboardMarkup(buttons))
+
+    @app.on_callback_query(filters.regex("^open:\\d+$"))
+    async def catalog_open(_, query):
+        await query.answer()
+        link = db.get_link_by_id(int(query.data[5:]))
+        await open_link(query.message, link, query.from_user)
+
+    async def inline_search(_, query):
+        keyword = (query.query or "").strip()
+        rows = db.catalog_links(keyword=keyword or None, limit=20)
+        me = await app.get_me()
+        results = []
+        for r in rows:
+            name = r["label"] or r["alias"] or f"File #{r['id']}"
+            url = (f"https://t.me/{me.username}?start={r['alias']}"
+                   if r["alias"] else f"https://t.me/{me.username}?start=catalog")
+            desc = " • ".join(x for x in [
+                r["category"], (f"#{r['tags'].replace(',', ' #')}" if r["tags"] else None),
+                (f"{r['price_stars']} Stars" if r["price_stars"] else "Gratis"),
+                f"⬇️ {r['downloads']}x"] if x)
+            results.append(InlineQueryResultArticle(
+                title=catalog_title(r), description=desc,
+                input_message_content=InputTextMessageContent(
+                    f"📦 **{name}**\n{desc}\n{url}"),
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("📥 Ambil file", url=url)]])))
+        await query.answer(results, cache_time=30,
+                           switch_pm_text="📚 Buka katalog lengkap",
+                           switch_pm_parameter="catalog")
+
+    app.add_handler(InlineQueryHandler(inline_search))
+
+    @app.on_message(filters.command("backup") & filters.private & admin)
+    async def backup_cmd(_, msg: Message):
+        import shutil
+        dest = f"backup-{time.strftime('%Y%m%d-%H%M%S')}.db"
+        shutil.copy(cfg.database_path, dest)
+        await msg.reply_document(dest, caption="💾 Backup database bot. "
+                                 "Simpan di tempat aman — berisi data pengguna.")
+        pathlib.Path(dest).unlink(missing_ok=True)
+
+    @app.on_message(filters.command("export") & filters.private & admin)
+    async def export_cmd(_, msg: Message):
+        rows = db.catalog_links(limit=10000)
+        lines = ["id,label,alias,category,tags,price_stars,downloads,expires_at"]
+        for r in rows:
+            esc = lambda v: str(v or "").replace(",", ";")
+            lines.append(",".join(map(esc, [r["id"], r["label"], r["alias"],
+                r["category"], r["tags"], r["price_stars"], r["downloads"],
+                r["expires_at"]])))
+        buf = io.BytesIO(("\n".join(lines)).encode())
+        buf.name = "katalog.csv"
+        await msg.reply_document(buf, caption="📊 Ekspor katalog (CSV).")
+
     # --- user commands -------------------------------------------------
     @app.on_message(filters.command("start") & filters.private)
     async def start(_, msg: Message):
@@ -432,7 +535,10 @@ def build_client(cfg: Config) -> Client:
             return
         parts = msg.text.split(maxsplit=1)
         if len(parts) > 1:
-            await handle_token(msg, parts[1].strip())
+            if parts[1].strip() == "catalog":
+                await show_catalog(msg)
+            else:
+                await handle_token(msg, parts[1].strip())
             return
         await msg.reply(
             cfg.start_message.format(first_name=msg.from_user.first_name or "teman"),
@@ -550,7 +656,7 @@ def build_client(cfg: Config) -> Client:
         await reply_link(msg, items, opts, video=batch_video)
 
     @app.on_message(filters.private & admin & ~filters.command(
-        ["start", "help", "ping", "menu", "premium", "genlink", "batch", "links", "revoke",
+        ["start", "help", "ping", "menu", "premium", "catalog", "katalog", "backup", "export", "genlink", "batch", "links", "revoke",
          "extend", "stats", "users", "ban", "unban", "broadcast", "search"]))
     async def admin_upload(_, msg: Message):
         if msg.text and msg.text.startswith("/"):
@@ -705,7 +811,7 @@ HELP_TEXT = """📖 **Bantuan**
 **Umum**
 /start — mulai / ambil file dari link
 /help — panduan ini
-/ping — cek bot aktif\n/premium — beli/perpanjang Premium (Telegram Stars)
+/ping — cek bot aktif\n/premium — beli/perpanjang Premium (Telegram Stars)\n/catalog — jelajahi katalog per kategori
 
 **Admin**
 Kirim/forward file ke bot → otomatis dibuatkan link
