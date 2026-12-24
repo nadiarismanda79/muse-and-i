@@ -126,7 +126,12 @@ tanpa server database, tanpa biaya bulanan untuk layanan tambahan.
 ### 🔧 Konfigurasi
 
 Semua diatur lewat `.env` (lihat `.env.example`): `DEFAULT_LINK_TTL`,
-`AUTO_DELETE_SECONDS`, `PROTECT_CONTENT`, `FORCE_SUB_CHANNELS`, dan lainnya.
+`AUTO_DELETE_SECONDS`, `PROTECT_CONTENT` (default **menyala**),
+`FORCE_SUB_CHANNELS`, dan lainnya. Khusus **video**: link-nya secara default
+**selamanya** (`VIDEO_LINK_TTL=never`) dan file terkirim **tidak dihapus**
+(`VIDEO_AUTO_DELETE_SECONDS=0`), kecuali admin mengatur lain. Panel akses juga
+bisa menampilkan tombol **sponsor berlabel** untuk tier gratis:
+`ADS_ENABLED`, `ADS_COUNT` (jumlah tombol), `ADS_LINKS`, `ADS_BUTTON_TEXT`.
 ⚠️ Jangan pernah commit `.env` — sudah masuk `.gitignore`.
 
 ### ❓ Masih ragu?
@@ -253,7 +258,13 @@ no database server, no monthly bill for extra services.
 ### 🔧 Configuration
 
 Everything lives in `.env` (see `.env.example`): `DEFAULT_LINK_TTL`,
-`AUTO_DELETE_SECONDS`, `PROTECT_CONTENT`, `FORCE_SUB_CHANNELS`, and more.
+`AUTO_DELETE_SECONDS`, `PROTECT_CONTENT` (**on** by default),
+`FORCE_SUB_CHANNELS`, and more. For **videos** specifically: links last
+**forever** by default (`VIDEO_LINK_TTL=never`) and delivered files are
+**never auto-deleted** (`VIDEO_AUTO_DELETE_SECONDS=0`) unless the admin
+configures otherwise. The access panel can also show clearly-labelled
+**sponsor buttons** for the free tier: `ADS_ENABLED`, `ADS_COUNT`,
+`ADS_LINKS`, `ADS_BUTTON_TEXT`.
 ⚠️ Never commit `.env` — it's already in `.gitignore`.
 
 ### ❓ Still hesitating?
