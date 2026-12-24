@@ -58,6 +58,10 @@ class Config:
     notify_downloads: bool = True
     expiry_reminder_hours: float = 24
     qr_enabled: bool = True
+    # Fase 2: Toko (Telegram Stars)
+    premium_price_stars: int = 100
+    premium_days: int = 30
+    premium_includes_paid_links: bool = True
 
     @property
     def admin_ids(self) -> set[int]:
@@ -108,4 +112,8 @@ class Config:
             notify_downloads=_bool(os.getenv("NOTIFY_DOWNLOADS"), True),
             expiry_reminder_hours=float(os.getenv("EXPIRY_REMINDER_HOURS", "24")),
             qr_enabled=_bool(os.getenv("QR_ENABLED"), True),
+            premium_price_stars=max(1, int(os.getenv("PREMIUM_PRICE_STARS", "100"))),
+            premium_days=max(1, int(os.getenv("PREMIUM_DAYS", "30"))),
+            premium_includes_paid_links=_bool(
+                os.getenv("PREMIUM_INCLUDES_PAID_LINKS"), True),
         )
