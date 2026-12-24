@@ -7,6 +7,7 @@ and password checks) receives a copy; delivered copies can auto-delete.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import random
 import re
@@ -20,18 +21,20 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from .config import Config
 from .db import DB
 from .ratelimit import RateLimiter
+from .rotation import required_channels
 from .tokens import (format_duration, hash_password, hash_token, new_token,
                      parse_duration, valid_token_format, verify_password)
 
 log = logging.getLogger("muse-and-i")
 STARTED = time.time()
-TOKEN_IN_TEXT = re.compile(r"(?:start=)?([A-Za-z0-9_-]{16,64})")
+TOKEN_IN_TEXT = re.compile(r"(?:start=)?([A-Za-z0-9_-]{3,64})")
+ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 
 
 def parse_options(args: list[str]) -> dict:
-    """--expires 7d --max 100 --password rahasia --once --force --label teks"""
+    """--expires 7d --max 100 --password rahasia --once --force --label teks --alias nama"""
     opts = {"expires": None, "max": None, "password": None,
-            "once": False, "force": False, "label": None}
+            "once": False, "force": False, "label": None, "alias": None}
     i = 0
     while i < len(args):
         a = args[i]
@@ -39,7 +42,7 @@ def parse_options(args: list[str]) -> dict:
             opts["once"], opts["max"] = True, 1
         elif a == "--force":
             opts["force"] = True
-        elif a in ("--expires", "--max", "--password", "--label") and i + 1 < len(args):
+        elif a in ("--expires", "--max", "--password", "--label", "--alias") and i + 1 < len(args):
             i += 1
             key = a[2:]
             opts[key] = int(args[i]) if key == "max" else args[i]
@@ -91,18 +94,67 @@ def build_client(cfg: Config) -> Client:
         me = await app.get_me()
         return f"https://t.me/{me.username}?start={token}"
 
+    warned_channels: set[int] = set()
+
+    def required_now() -> list[int]:
+        return required_channels(cfg.force_sub_fixed, cfg.force_sub_pool,
+                                 cfg.force_sub_active, cfg.force_sub_rotate_days,
+                                 cfg.force_sub_channels)
+
     async def force_sub_ok(user_id: int) -> list[int]:
+        """Channel wajib yang belum di-join user.
+
+        Mode strict: cek realtime. balanced: izin berlaku
+        FORCE_SUB_RECHECK_HOURS jam. loose: izin berlaku FORCE_SUB_LOCK_DAYS
+        hari. Izin hanya berlaku untuk channel yang ditugaskan saat lolos,
+        jadi rotasi tidak mengganggu pengguna lama.
+        """
+        required = required_now()
+        if not required:
+            return []
+        now = int(time.time())
+        if cfg.force_sub_mode in ("balanced", "loose"):
+            row = db.get_force_sub_pass(user_id)
+            if row and row["valid_until"] > now:
+                assigned = [int(c) for c in row["channels"].split(",") if c]
+                if set(required) <= set(assigned) or cfg.force_sub_mode == "loose":
+                    return []
+                required = assigned or required
         missing = []
-        for ch in cfg.force_sub_channels:
+        for ch in required:
             try:
                 member = await app.get_chat_member(ch, user_id)
                 if member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
                     missing.append(ch)
             except Exception:
-                missing.append(ch)
+                # Bot bukan admin / channel bermasalah: lewati, jangan kunci user.
+                if ch not in warned_channels:
+                    warned_channels.add(ch)
+                    log.warning("force-sub channel %s tidak bisa dicek "
+                                "(bot admin di sana?)", ch)
+                    try:
+                        await app.send_message(
+                            cfg.owner_id,
+                            f"⚠️ Channel force-sub `{ch}` tidak bisa dicek. "
+                            "Pastikan bot jadi admin di channel itu.")
+                    except Exception:
+                        pass
+        if not missing and cfg.force_sub_mode in ("balanced", "loose"):
+            ttl = (cfg.force_sub_recheck_hours * 3600
+                   if cfg.force_sub_mode == "balanced"
+                   else cfg.force_sub_lock_days * 86400)
+            db.set_force_sub_pass(user_id, required, now + int(ttl))
+        elif missing:
+            db.clear_force_sub_pass(user_id)
         return missing
 
-    async def make_link(msg: Message, items, opts, video: bool = False) -> str:
+    async def make_link(msg: Message, items, opts, video: bool = False) -> tuple[str, str]:
+        alias = opts.get("alias")
+        if alias:
+            if not ALIAS_RE.match(alias):
+                raise ValueError("Alias hanya boleh huruf/angka/-/_ (3-32 karakter).")
+            if db.alias_taken(alias):
+                raise ValueError(f"Alias `{alias}` sudah dipakai, pilih yang lain.")
         token = new_token()
         if opts["expires"]:
             ttl = parse_duration(opts["expires"])
@@ -115,14 +167,33 @@ def build_client(cfg: Config) -> Client:
             hash_token(token), msg.from_user.id, items,
             expires_at=expires_at, max_downloads=opts["max"],
             password_hash=hash_password(opts["password"]) if opts["password"] else None,
-            label=opts["label"])
-        lines = [f"🔗 {await deep_link(token)}",
+            label=opts["label"], alias=alias)
+        url = await deep_link(alias or token)
+        lines = [f"🔗 {url}",
                  f"📦 {len(items)} file • ⏳ {format_duration(ttl)}"]
         if opts["max"]:
             lines.append(f"⬇️ Maksimal {opts['max']}x unduh")
         if opts["password"]:
             lines.append("🔐 Dilindungi password")
-        return "\n".join(lines)
+        if alias:
+            lines.append(f"🏷️ Alias: `{alias}`")
+        return "\n".join(lines), url
+
+    async def reply_link(msg: Message, items, opts, video: bool = False) -> None:
+        text, url = await make_link(msg, items, opts, video=video)
+        await msg.reply(text, reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("📊 Statistik", callback_data="menu:stats"),
+            InlineKeyboardButton("🔗 Link terakhir", callback_data="menu:links")]]))
+        if cfg.qr_enabled:
+            try:
+                import segno
+                buf = io.BytesIO()
+                segno.make(url, error="m").save(buf, kind="png", scale=6)
+                buf.seek(0)
+                buf.name = "qr-link.png"
+                await msg.reply_photo(buf, caption=f"📷 QR untuk {url}")
+            except Exception:
+                log.exception("gagal membuat QR")
 
     async def store_and_link(msg: Message, source: Message, opts) -> None:
         unique, caption = media_info(source)
@@ -137,11 +208,12 @@ def build_client(cfg: Config) -> Client:
                 return
         copied = await source.copy(cfg.db_channel)
         unique2, caption2 = media_info(copied)
-        await msg.reply(await make_link(
+        await reply_link(
             msg, [(copied.id, unique2 or unique, caption2 or caption)], opts,
-            video=is_video(source) or is_video(copied)))
+            video=is_video(source) or is_video(copied))
 
-    async def deliver(msg: Message, link) -> None:
+    async def deliver(msg: Message, link, user=None) -> None:
+        user = user or msg.from_user
         items = db.link_items(link["id"])
         sent = []
         for item in items:
@@ -149,7 +221,18 @@ def build_client(cfg: Config) -> Client:
                 msg.chat.id, cfg.db_channel, item["message_id"],
                 protect_content=cfg.protect_content)
             sent.append(m)
-        db.record_download(link["id"], msg.from_user.id)
+        db.record_download(link["id"], user.id)
+        if cfg.notify_downloads and user.id not in cfg.admin_ids:
+            try:
+                who = (f"@{user.username}" if user.username
+                       else user.first_name or str(user.id))
+                name = link["label"] or link["alias"] or f"link #{link['id']}"
+                await app.send_message(
+                    cfg.owner_id,
+                    f"🔔 **{name}** baru diunduh {who} "
+                    f"(total {link['downloads'] + 1}x).")
+            except Exception:
+                pass
         has_video = any(is_video(m) for m in sent)
         delete_after = (cfg.video_auto_delete_seconds if has_video
                         else cfg.auto_delete_seconds)
@@ -162,10 +245,12 @@ def build_client(cfg: Config) -> Client:
                 f"{format_duration(delete_after)}. Simpan sekarang.")
 
     async def handle_token(msg: Message, token: str) -> None:
-        if not valid_token_format(token):
-            await msg.reply("Link tidak valid.")
-            return
-        link = db.get_link(hash_token(token))
+        link = db.get_link_by_alias(token)
+        if not link:
+            if not valid_token_format(token):
+                await msg.reply("Link tidak valid.")
+                return
+            link = db.get_link(hash_token(token))
         if not link or link["revoked"]:
             await msg.reply("❌ Link tidak ditemukan atau sudah dicabut.")
             return
@@ -240,7 +325,7 @@ def build_client(cfg: Config) -> Client:
         if link["max_downloads"] and link["downloads"] >= link["max_downloads"]:
             await query.message.reply("🚫 Kuota unduh link ini sudah habis.")
             return
-        await deliver(query.message, link)
+        await deliver(query.message, link, user=query.from_user)
 
     @app.on_message(filters.command("help") & filters.private)
     async def help_cmd(_, msg: Message):
@@ -251,6 +336,47 @@ def build_client(cfg: Config) -> Client:
         t0 = time.time()
         m = await msg.reply("🏓 Pong!")
         await m.edit(f"🏓 Pong! `{int((time.time() - t0) * 1000)} ms`")
+
+    # --- admin menu (tombol inline) --------------------------------------
+    def menu_markup():
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔗 Link terakhir", callback_data="menu:links"),
+             InlineKeyboardButton("📊 Statistik", callback_data="menu:stats")],
+            [InlineKeyboardButton("📖 Bantuan", callback_data="help")]])
+
+    async def menu_text() -> str:
+        req = required_now()
+        return ("🛠️ **Menu Admin**\n"
+                "Kirim/forward file ke bot untuk membuat link, atau reply file "
+                "dengan `/genlink --alias nama --password x --max 100`.\n"
+                f"👥 Force-sub aktif ({cfg.force_sub_mode}): "
+                f"{len(req)} channel"
+                + (f" — {', '.join(str(c) for c in req)}" if req else " (nonaktif)"))
+
+    @app.on_message(filters.command("menu") & filters.private & admin)
+    async def menu_cmd(_, msg: Message):
+        await msg.reply(await menu_text(), reply_markup=menu_markup())
+
+    @app.on_callback_query(filters.regex("^menu:(links|stats)$"))
+    async def menu_button(_, query):
+        await query.answer()
+        if query.from_user.id not in cfg.admin_ids:
+            return
+        if query.data.endswith("stats"):
+            s = db.stats()
+            await query.message.reply(
+                f"📊 User: {s['users']} • Link aktif: {s['links']} • "
+                f"File: {s['files']} • Total unduh: {s['downloads']}")
+        else:
+            rows = db.recent_links(10)
+            if not rows:
+                await query.message.reply("Belum ada link.")
+                return
+            await query.message.reply("\n".join(
+                f"#{r['id']} • {r['items']} file • ⬇️ {r['downloads']}x "
+                f"({r['unique_users']} user)"
+                + (f" • {r['alias'] or r['label']}" if (r['alias'] or r['label']) else "")
+                for r in rows))
 
     # --- admin: create links -------------------------------------------
     @app.on_message(filters.command("genlink") & filters.private & admin)
@@ -291,10 +417,10 @@ def build_client(cfg: Config) -> Client:
             await msg.reply("Tidak ada post ditemukan pada rentang itu.")
             return
         opts = parse_options([a for a in args if not a.isdigit()])
-        await msg.reply(await make_link(msg, items, opts, video=batch_video))
+        await reply_link(msg, items, opts, video=batch_video)
 
     @app.on_message(filters.private & admin & ~filters.command(
-        ["start", "help", "ping", "genlink", "batch", "links", "revoke",
+        ["start", "help", "ping", "menu", "genlink", "batch", "links", "revoke",
          "extend", "stats", "users", "ban", "unban", "broadcast", "search"]))
     async def admin_upload(_, msg: Message):
         if msg.text and msg.text.startswith("/"):
@@ -416,6 +542,19 @@ def build_client(cfg: Config) -> Client:
 
     async def cleanup_loop():
         while True:
+            if cfg.expiry_reminder_hours > 0:
+                for row in db.expiring_links(cfg.expiry_reminder_hours * 3600):
+                    db.mark_expiry_reminded(row["id"])
+                    try:
+                        name = row["label"] or row["alias"] or f"link #{row['id']}"
+                        await app.send_message(
+                            row["created_by"],
+                            f"⏳ **{name}** akan kedaluwarsa dalam "
+                            f"{format_duration(row['expires_at'] - int(time.time()))} "
+                            f"(sudah diunduh {row['downloads']}x). "
+                            "Perpanjang dengan `/extend <link> 7d` bila masih perlu.")
+                    except Exception:
+                        pass
             for row in db.due_deliveries():
                 try:
                     await app.delete_messages(row["chat_id"], row["message_id"])
@@ -437,7 +576,7 @@ HELP_TEXT = """📖 **Bantuan**
 
 **Admin**
 Kirim/forward file ke bot → otomatis dibuatkan link
-/genlink — reply file: `/genlink --expires 7d --max 100 --password rahasia --once`
+/menu — menu admin (tombol)\n/genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once`
 /batch — `/batch <id_awal> <id_akhir>` satu link untuk banyak post
 /links — 10 link terakhir + statistik unduh
 /revoke — `/revoke <token|link>`
