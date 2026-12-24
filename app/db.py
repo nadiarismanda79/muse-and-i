@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE TABLE IF NOT EXISTS force_sub_passes(
   user_id INTEGER PRIMARY KEY, channels TEXT NOT NULL,
   passed_at INTEGER NOT NULL, valid_until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS purchases(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+  link_id INTEGER, stars INTEGER NOT NULL, charge_id TEXT UNIQUE,
+  at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_items_unique ON link_items(file_unique_id);
 CREATE INDEX IF NOT EXISTS idx_deliveries_due ON deliveries(delete_at);
 """
@@ -50,6 +54,13 @@ class DB:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(links)")}
         if "alias" not in cols:
             self.conn.execute("ALTER TABLE links ADD COLUMN alias TEXT")
+        if "price_stars" not in cols:
+            self.conn.execute("ALTER TABLE links ADD COLUMN price_stars INTEGER")
+        if "bound_user_id" not in cols:
+            self.conn.execute("ALTER TABLE links ADD COLUMN bound_user_id INTEGER")
+        ucols = {r[1] for r in self.conn.execute("PRAGMA table_info(users)")}
+        if "premium_until" not in ucols:
+            self.conn.execute("ALTER TABLE users ADD COLUMN premium_until INTEGER")
         if "expiry_reminded" not in cols:
             self.conn.execute(
                 "ALTER TABLE links ADD COLUMN expiry_reminded INTEGER NOT NULL DEFAULT 0")
@@ -66,7 +77,7 @@ class DB:
     # users -------------------------------------------------------------
     def upsert_user(self, user_id, username, first_name):
         self._run(
-            "INSERT INTO users VALUES(?,?,?,0,?) "
+            "INSERT INTO users(user_id,username,first_name,banned,joined_at) VALUES(?,?,?,0,?) "
             "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,"
             " first_name=excluded.first_name",
             (user_id, username, first_name, int(time.time())),
@@ -95,12 +106,14 @@ class DB:
     # links -------------------------------------------------------------
     def create_link(self, token_hash, created_by, items, expires_at=None,
                     max_downloads=None, password_hash=None, label=None,
-                    alias=None) -> int:
+                    alias=None, price_stars=None, bound_user_id=None) -> int:
         cur = self._run(
             "INSERT INTO links(token_hash,created_by,created_at,expires_at,"
-            "max_downloads,password_hash,label,alias) VALUES(?,?,?,?,?,?,?,?)",
+            "max_downloads,password_hash,label,alias,price_stars,bound_user_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
             (token_hash, created_by, int(time.time()), expires_at,
-             max_downloads, password_hash, label, alias))
+             max_downloads, password_hash, label, alias, price_stars,
+             bound_user_id))
         link_id = cur.lastrowid
         with self._lock:
             self.conn.executemany(
@@ -198,6 +211,46 @@ class DB:
             "downloads": q("SELECT COALESCE(SUM(downloads),0) FROM links"),
             "files": q("SELECT COUNT(*) FROM link_items"),
         }
+
+    # premium & purchases (Fase 2: Toko) --------------------------------
+    def premium_until(self, user_id):
+        row = self.conn.execute(
+            "SELECT premium_until FROM users WHERE user_id=?", (user_id,)).fetchone()
+        return row[0] if row else None
+
+    def is_premium(self, user_id, now=None) -> bool:
+        until = self.premium_until(user_id)
+        return bool(until and until > (now or int(time.time())))
+
+    def grant_premium(self, user_id, days: int) -> int:
+        now = int(time.time())
+        until = max(now, self.premium_until(user_id) or now) + days * 86400
+        self._run("INSERT INTO users(user_id,banned,joined_at,premium_until) "
+                  "VALUES(?,0,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+                  "premium_until=excluded.premium_until", (user_id, now, until))
+        return until
+
+    def record_purchase(self, user_id, link_id, stars, charge_id) -> bool:
+        try:
+            self._run("INSERT INTO purchases(user_id,link_id,stars,charge_id,at) "
+                      "VALUES(?,?,?,?,?)",
+                      (user_id, link_id, stars, charge_id, int(time.time())))
+            return True
+        except Exception:
+            return False  # charge_id duplikat = pembayaran sudah diproses
+
+    def has_purchased(self, user_id, link_id) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM purchases WHERE user_id=? AND link_id=?",
+            (user_id, link_id)).fetchone() is not None
+
+    def sales_stats(self) -> dict:
+        q = lambda s: self.conn.execute(s).fetchone()[0]
+        return {"purchases": q("SELECT COUNT(*) FROM purchases"),
+                "stars": q("SELECT COALESCE(SUM(stars),0) FROM purchases"),
+                "premium_users": q(
+                    "SELECT COUNT(*) FROM users WHERE premium_until>?".replace(
+                        "?", str(int(time.time()))))}
 
     # deliveries (persistent auto-delete) -------------------------------
     def schedule_delete(self, chat_id, message_id, delete_at):
