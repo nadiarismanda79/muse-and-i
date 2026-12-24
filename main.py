@@ -18,7 +18,17 @@ async def main() -> None:
     async with app:
         me = await app.get_me()
         logging.info("Bot @%s berjalan. Tekan Ctrl+C untuk berhenti.", me.username)
-        task = asyncio.create_task(app._cleanup_loop())
+        async def supervise():
+            while True:
+                try:
+                    await app._cleanup_loop()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logging.exception("cleanup loop mati, restart 5 detik lagi")
+                    await asyncio.sleep(5)
+
+        task = asyncio.create_task(supervise())
         try:
             await asyncio.Event().wait()
         finally:
