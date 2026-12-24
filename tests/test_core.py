@@ -43,6 +43,7 @@ class DBTest(unittest.TestCase):
                                   max_downloads=2)
         link = self.db.get_link(hash_token(token))
         self.assertEqual(link["id"], lid)
+        self.assertTrue(self.db.reserve_download(lid))
         self.db.record_download(lid, 42)
         self.assertEqual(self.db.get_link(hash_token(token))["downloads"], 1)
         self.assertEqual(self.db.find_by_file_unique_id("uniq1")["id"], lid)
@@ -121,8 +122,10 @@ class Phase2Test(unittest.TestCase):
         lid = db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
                              price_stars=50)
         self.assertFalse(db.has_purchased(9, lid))
-        self.assertTrue(db.record_purchase(9, lid, 50, "charge-1"))
-        self.assertFalse(db.record_purchase(9, lid, 50, "charge-1"))  # duplikat
+        self.assertEqual(db.record_purchase(9, lid, 50, "charge-1"), "new")
+        self.assertEqual(db.record_purchase(9, lid, 50, "charge-1"), "pending")
+        db.mark_fulfilled("charge-1")
+        self.assertEqual(db.record_purchase(9, lid, 50, "charge-1"), "done")
         self.assertTrue(db.has_purchased(9, lid))
         stats = db.sales_stats()
         self.assertEqual(stats["stars"], 50)
@@ -152,3 +155,52 @@ class Phase3Test(unittest.TestCase):
         self.assertEqual(len(db.catalog_links(keyword="anime")), 1)
         self.assertEqual(len(db.catalog_links(keyword="bisnis")), 1)
         self.assertEqual(len(db.catalog_links()), 2)
+
+
+class AuditFixTest(unittest.TestCase):
+    def test_catalog_opt_in(self):
+        db = DB(":memory:")
+        db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
+                       label="Rahasia")
+        db.create_link(hash_token(new_token()), 1, [(2, "v", "g")],
+                       label="Publik", public=True)
+        labels = [r["label"] for r in db.catalog_links()]
+        self.assertEqual(labels, ["Publik"])
+
+    def test_quota_reserve_atomic(self):
+        db = DB(":memory:")
+        lid = db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
+                             max_downloads=1)
+        self.assertTrue(db.reserve_download(lid))
+        self.assertFalse(db.reserve_download(lid))
+        db.release_download(lid)
+        self.assertTrue(db.reserve_download(lid))
+
+    def test_parse_options_strict(self):
+        try:
+            from app.bot import parse_options
+        except ImportError:
+            self.skipTest("pyrogram tidak terpasang")
+        with self.assertRaises(ValueError):
+            parse_options(["--prce", "50"])
+        with self.assertRaises(ValueError):
+            parse_options(["--price", "-5"])
+        with self.assertRaises(ValueError):
+            parse_options(["--alias", "catalog"])
+        self.assertTrue(parse_options(["--public"])["public"])
+
+    def test_remove_user_keeps_premium(self):
+        db = DB(":memory:")
+        db.upsert_user(9, "b", "B")
+        db.grant_premium(9, 30)
+        db.remove_user(9)
+        self.assertTrue(db.is_premium(9))
+        self.assertEqual(db.all_user_ids(), [])
+
+    def test_alias_case_insensitive_unique(self):
+        import sqlite3
+        db = DB(":memory:")
+        db.create_link(hash_token(new_token()), 1, [(1, "u", "f")], alias="Foo")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.create_link(hash_token(new_token()), 1, [(2, "v", "g")],
+                           alias="foo")
