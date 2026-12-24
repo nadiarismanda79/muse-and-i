@@ -7,6 +7,7 @@ and password checks) receives a copy; delivered copies can auto-delete.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import logging
 import pathlib
@@ -16,7 +17,8 @@ import time
 
 from pyrogram import Client, filters
 from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
+from pyrogram.errors import (FloodWait, InputUserDeactivated, UserIsBlocked,
+                             UserNotParticipant)
 from pyrogram.handlers import InlineQueryHandler, PreCheckoutQueryHandler
 from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
                             InlineQueryResultArticle, InputTextMessageContent,
@@ -36,9 +38,16 @@ ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 
 
 def parse_options(args: list[str]) -> dict:
-    """--expires 7d --max 100 --password rahasia --once --force --label teks --alias nama"""
-    opts = {"expires": None, "max": None, "password": None,
-            "once": False, "force": False, "label": None, "alias": None, "price": None, "category": None, "tags": None}
+    """--expires 7d --max 100 --password x --once --force --label teks
+    --alias nama --price 50 --category Video --tags a,b --public
+
+    Opsi tak dikenal / nilai tidak valid = ValueError (fail-closed:
+    typo tidak boleh mengubah file berbayar menjadi gratis)."""
+    opts = {"expires": None, "max": None, "password": None, "once": False,
+            "force": False, "label": None, "alias": None, "price": None,
+            "category": None, "tags": None, "public": False}
+    value_opts = ("--expires", "--max", "--password", "--label", "--alias",
+                  "--price", "--category", "--tags")
     i = 0
     while i < len(args):
         a = args[i]
@@ -46,12 +55,32 @@ def parse_options(args: list[str]) -> dict:
             opts["once"], opts["max"] = True, 1
         elif a == "--force":
             opts["force"] = True
-        elif a in ("--expires", "--max", "--password", "--label", "--alias", "--price", "--category", "--tags") and i + 1 < len(args):
+        elif a == "--public":
+            opts["public"] = True
+        elif a in value_opts:
+            if i + 1 >= len(args):
+                raise ValueError(f"Opsi {a} butuh nilai.")
             i += 1
             key = a[2:]
-            opts[key] = int(args[i]) if key in ("max", "price") else args[i]
+            if key in ("max", "price"):
+                try:
+                    opts[key] = int(args[i])
+                except ValueError:
+                    raise ValueError(f"{a} harus angka, bukan {args[i]!r}")
+                if opts[key] < 1:
+                    raise ValueError(f"{a} harus >= 1.")
+            else:
+                opts[key] = args[i]
+        else:
+            raise ValueError(f"Opsi tidak dikenal: {a}")
         i += 1
+    if opts["alias"] and opts["alias"].lower() in ("catalog", "katalog"):
+        raise ValueError("Alias itu dicadangkan, pilih yang lain.")
     return opts
+
+
+def md_escape(text) -> str:
+    return re.sub(r"([_*`\[\]])", r"\\\1", str(text or ""))
 
 
 def is_video(msg) -> bool:
@@ -88,10 +117,14 @@ def media_info(msg: Message) -> tuple[str | None, str | None]:
 def build_client(cfg: Config) -> Client:
     db = DB(cfg.database_path)
     limiter = RateLimiter(capacity=8, refill_per_second=0.4)
-    pending_password: dict[int, str] = {}  # user_id -> token_hash
-    pending_delivery: dict[int, str] = {}  # user_id -> token_hash (ads gate)
+    pending_password: dict[int, tuple[str, float]] = {}
+    pending_delivery: dict[int, tuple[str, float]] = {}
+    password_attempts: dict[int, list[float]] = {}
+    broadcast_lock = asyncio.Lock()
+    workdir = str(pathlib.Path(cfg.database_path).parent or ".")
+    pathlib.Path(workdir).mkdir(parents=True, exist_ok=True)
     app = Client("muse-and-i", api_id=cfg.api_id, api_hash=cfg.api_hash,
-                 bot_token=cfg.bot_token, in_memory=True)
+                 bot_token=cfg.bot_token, workdir=workdir)
     admin = filters.user(list(cfg.admin_ids))
 
     async def deep_link(token: str) -> str:
@@ -126,17 +159,26 @@ def build_client(cfg: Config) -> Client:
             row = db.get_force_sub_pass(user_id)
             if row and row["valid_until"] > now:
                 assigned = [int(c) for c in row["channels"].split(",") if c]
-                if set(required) <= set(assigned) or cfg.force_sub_mode == "loose":
+                age_days = (now - row["passed_at"]) / 86400
+                if set(required) <= set(assigned):
                     return []
-                required = assigned or required
+                if age_days < cfg.force_sub_lock_days:
+                    required = assigned or required  # assignment lama berlaku
+                # assignment kedaluwarsa: wajib join channel periode berjalan
         missing = []
         for ch in required:
             try:
                 member = await app.get_chat_member(ch, user_id)
-                if member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
+                if (member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED)
+                        or (member.status == ChatMemberStatus.RESTRICTED
+                            and not getattr(member, "is_member", True))):
                     missing.append(ch)
+            except UserNotParticipant:
+                missing.append(ch)  # belum join: inilah yang harus diblokir
             except Exception:
-                # Bot bukan admin / channel bermasalah: lewati, jangan kunci user.
+                # Bot tidak bisa mengecek (bukan admin dll): fail-closed,
+                # jangan beri pass; alarm ke owner sekali per channel.
+                missing.append(ch)
                 if ch not in warned_channels:
                     warned_channels.add(ch)
                     log.warning("force-sub channel %s tidak bisa dicek "
@@ -144,7 +186,7 @@ def build_client(cfg: Config) -> Client:
                     try:
                         await app.send_message(
                             cfg.owner_id,
-                            f"⚠️ Channel force-sub `{ch}` tidak bisa dicek. "
+                            f"⚠️ Channel force-sub `{ch}` tidak bisa dicek, pengguna sementara tertolak (fail-closed). "
                             "Pastikan bot jadi admin di channel itu.")
                     except Exception:
                         pass
@@ -177,7 +219,8 @@ def build_client(cfg: Config) -> Client:
             expires_at=expires_at, max_downloads=opts["max"],
             password_hash=hash_password(opts["password"]) if opts["password"] else None,
             label=opts["label"], alias=alias, price_stars=opts.get("price"),
-            category=opts.get("category"), tags=opts.get("tags"))
+            category=opts.get("category"), tags=opts.get("tags"),
+            public=bool(opts.get("public") or opts.get("category")))
         url = await deep_link(alias or token)
         lines = [f"🔗 {url}",
                  f"📦 {len(items)} file • ⏳ {format_duration(ttl)}"]
@@ -227,27 +270,39 @@ def build_client(cfg: Config) -> Client:
             msg, [(copied.id, unique2 or unique, caption2 or caption)], opts,
             video=is_video(source) or is_video(copied))
 
-    async def deliver(msg: Message, link, user=None) -> None:
+    async def deliver(msg: Message, link, user=None) -> bool:
+        """Kirim file; kuota direservasi atomik sebelum kirim pertama."""
         user = user or msg.from_user
+        if not db.reserve_download(link["id"]):
+            await msg.reply("🚫 Kuota unduh link ini sudah habis.")
+            return False
         items = db.link_items(link["id"])
-        sent = []
+        sent, failed = [], 0
         for item in items:
-            m = await app.copy_message(
-                msg.chat.id, cfg.db_channel, item["message_id"],
-                protect_content=cfg.protect_content)
-            sent.append(m)
-        db.record_download(link["id"], user.id)
-        if cfg.notify_downloads and user.id not in cfg.admin_ids:
             try:
-                who = (f"@{user.username}" if user.username
-                       else user.first_name or str(user.id))
-                name = link["label"] or link["alias"] or f"link #{link['id']}"
-                await app.send_message(
-                    cfg.owner_id,
-                    f"🔔 **{name}** baru diunduh {who} "
-                    f"(total {link['downloads'] + 1}x).")
+                m = await app.copy_message(
+                    msg.chat.id, cfg.db_channel, item["message_id"],
+                    protect_content=cfg.protect_content)
+                sent.append(m)
+            except FloodWait as e:
+                await asyncio.sleep(min(e.value, 60))
+                try:
+                    m = await app.copy_message(
+                        msg.chat.id, cfg.db_channel, item["message_id"],
+                        protect_content=cfg.protect_content)
+                    sent.append(m)
+                except Exception:
+                    failed += 1
             except Exception:
-                pass
+                failed += 1
+                log.exception("gagal mengirim item %s link %s",
+                              item["message_id"], link["id"])
+        if not sent:
+            db.release_download(link["id"])
+            await msg.reply("❌ File gagal terkirim. Coba lagi nanti; "
+                            "kuotamu tidak terpotong.")
+            return False
+        db.record_download(link["id"], user.id)
         has_video = any(is_video(m) for m in sent)
         delete_after = (cfg.video_auto_delete_seconds if has_video
                         else cfg.auto_delete_seconds)
@@ -258,6 +313,20 @@ def build_client(cfg: Config) -> Client:
             await msg.reply(
                 f"⏱️ File akan terhapus otomatis dalam "
                 f"{format_duration(delete_after)}. Simpan sekarang.")
+        if failed:
+            await msg.reply(f"⚠️ {failed} dari {len(items)} file gagal "
+                            "terkirim. Hubungi admin bila ini file berbayar.")
+        if cfg.notify_downloads and user.id not in cfg.admin_ids:
+            try:
+                who = (f"@{user.username}" if user.username
+                       else md_escape(user.first_name or str(user.id)))
+                name = md_escape(link["label"] or link["alias"]
+                                 or f"link #{link['id']}")
+                await app.send_message(
+                    cfg.owner_id, f"🔔 **{name}** baru diunduh {who}.")
+            except Exception:
+                pass
+        return True
 
     async def handle_token(msg: Message, token: str) -> None:
         link = db.get_link_by_alias(token)
@@ -268,15 +337,15 @@ def build_client(cfg: Config) -> Client:
             link = db.get_link(hash_token(token))
         await open_link(msg, link, msg.from_user)
 
-    async def open_link(msg: Message, link, user) -> None:
+    async def open_link(msg: Message, link, user, password_ok=False, skip_ads=False) -> None:
+        if db.is_banned(user.id):
+            return
+        db.mark_unblocked(user.id)
         if not link or link["revoked"]:
             await msg.reply("❌ Link tidak ditemukan atau sudah dicabut.")
             return
         if link["expires_at"] and link["expires_at"] < time.time():
             await msg.reply("⌛ Link sudah kedaluwarsa.")
-            return
-        if link["max_downloads"] and link["downloads"] >= link["max_downloads"]:
-            await msg.reply("🚫 Kuota unduh link ini sudah habis.")
             return
         if link["bound_user_id"] and link["bound_user_id"] != user.id:
             await msg.reply("🔒 Link pribadi ini hanya untuk pembelinya.")
@@ -302,23 +371,23 @@ def build_client(cfg: Config) -> Client:
             await msg.reply(cfg.force_sub_message,
                             reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
             return
-        if link["password_hash"]:
-            pending_password[user.id] = link["token_hash"]
+        if link["password_hash"] and not password_ok:
+            pending_password[user.id] = (link["token_hash"], time.time() + 600)
             await msg.reply("🔐 Link ini dilindungi password. Kirim password-nya:")
             return
-        await gate_or_deliver(msg, link)
+        await gate_or_deliver(msg, link, user=user, skip_ads=skip_ads)
 
-    async def gate_or_deliver(msg: Message, link, user=None) -> None:
+    async def gate_or_deliver(msg: Message, link, user=None, skip_ads=False) -> None:
         user = user or msg.from_user
-        if (cfg.ads_enabled and cfg.ads_links and cfg.ads_count > 0
-                and not is_premium(user.id)):
-            pending_delivery[user.id] = link["token_hash"]
+        if (not skip_ads and cfg.ads_enabled and cfg.ads_links
+                and cfg.ads_count > 0 and not is_premium(user.id)):
+            pending_delivery[user.id] = (link["token_hash"], time.time() + 600)
             await msg.reply(
                 "✅ File siap dibuka. Tekan tombol **🎬 Buka Konten** di bawah "
                 "untuk mengambilnya.",
                 reply_markup=InlineKeyboardMarkup(access_buttons(cfg)))
             return
-        await deliver(msg, link)
+        await deliver(msg, link, user=user)
 
     # --- Fase 2: Toko (Telegram Stars) -----------------------------------
     async def send_link_invoice(msg: Message, link) -> None:
@@ -327,15 +396,12 @@ def build_client(cfg: Config) -> Client:
             msg.chat.id, title=f"⭐ {name}"[:32],
             description=(f"Akses file ini seharga {link['price_stars']} "
                          "Telegram Stars. Setelah membayar, file langsung "
-                         "terkirim dan kamu menerima link pribadi."),
+                         "terkirim dan kamu menerima link pribadi. "
+                         f"Atau ketik /premium: {cfg.premium_days} hari "
+                         f"{cfg.premium_price_stars} Stars, semua file bebas."),
             currency="XTR",
             prices=[LabeledPrice(name[:32], int(link["price_stars"]))],
-            payload=f"link:{link['id']}",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton(
-                    f"⭐⭐ Atau Premium {cfg.premium_days} hari "
-                    f"({cfg.premium_price_stars} Stars) — semua file bebas",
-                    callback_data="buy_premium")]]))
+            payload=f"link:{link['id']}:{link['price_stars']}")
 
     async def send_premium_invoice(chat_id: int) -> None:
         await app.send_invoice(
@@ -346,18 +412,31 @@ def build_client(cfg: Config) -> Client:
                             if cfg.premium_includes_paid_links else ".")),
             currency="XTR",
             prices=[LabeledPrice("Premium", cfg.premium_price_stars)],
-            payload="premium")
+            payload=f"premium:{cfg.premium_price_stars}")
 
     async def pre_checkout(_, query):
         payload = query.invoice_payload or ""
-        ok = payload == "premium" or (
-            payload.startswith("link:")
-            and payload[5:].isdigit()
-            and db.conn.execute("SELECT 1 FROM links WHERE id=? AND revoked=0",
-                                (int(payload[5:]),)).fetchone() is not None)
-        await app.answer_pre_checkout_query(
-            query.id, success=bool(ok),
-            error=None if ok else "Produk tidak tersedia lagi.")
+        ok, why = False, "Produk tidak tersedia lagi."
+        parts = payload.split(":")
+        if db.is_banned(query.from_user.id):
+            why = "Akun diblokir."
+        elif len(parts) == 2 and parts[0] == "premium" and parts[1].isdigit():
+            ok = int(parts[1]) == cfg.premium_price_stars
+            why = "Harga berubah, buat tagihan baru dengan /premium."
+        elif len(parts) == 3 and parts[0] == "link" and parts[1].isdigit():
+            link = db.get_link_by_id(int(parts[1]))
+            if not link or link["revoked"]:
+                why = "File tidak tersedia lagi."
+            elif link["expires_at"] and link["expires_at"] < time.time():
+                why = "Link sudah kedaluwarsa."
+            elif int(parts[2]) != (link["price_stars"] or 0):
+                why = "Harga berubah, buka lagi link-nya."
+            elif db.has_purchased(query.from_user.id, link["id"]):
+                why = "Kamu sudah membeli file ini."
+            else:
+                ok = True
+        await app.answer_pre_checkout_query(query.id, success=ok,
+                                            error=None if ok else why)
 
     app.add_handler(PreCheckoutQueryHandler(pre_checkout))
 
@@ -367,11 +446,20 @@ def build_client(cfg: Config) -> Client:
         payload = pay.invoice_payload or ""
         user = msg.from_user
         db.upsert_user(user.id, user.username, user.first_name)
-        if payload == "premium":
-            if not db.record_purchase(user.id, None, pay.total_amount,
-                                      pay.telegram_payment_charge_id):
+        if pay.currency != "XTR":
+            log.warning("pembayaran mata uang tak dikenal: %s", pay.currency)
+            return
+        parts = payload.split(":")
+        if len(parts) == 2 and parts[0] == "premium":
+            if pay.total_amount != int(parts[1]):
+                log.warning("jumlah premium tidak cocok")
+                return
+            state = db.record_purchase(user.id, None, pay.total_amount,
+                                       pay.telegram_payment_charge_id)
+            if state == "done":
                 return
             until = db.grant_premium(user.id, cfg.premium_days)
+            db.mark_fulfilled(pay.telegram_payment_charge_id)
             await msg.reply(
                 f"🎉 **Premium aktif** sampai "
                 f"{time.strftime('%d %b %Y', time.localtime(until))}. "
@@ -383,28 +471,35 @@ def build_client(cfg: Config) -> Client:
             except Exception:
                 pass
             return
-        if payload.startswith("link:") and payload[5:].isdigit():
-            link_id = int(payload[5:])
-            if not db.record_purchase(user.id, link_id, pay.total_amount,
-                                      pay.telegram_payment_charge_id):
+        if len(parts) == 3 and parts[0] == "link" and parts[1].isdigit():
+            link_id = int(parts[1])
+            link = db.get_link_by_id(link_id)
+            if not link or pay.total_amount != int(parts[2]):
+                await msg.reply("Pembayaran diterima tapi tidak cocok dengan "
+                                "produk. Hubungi admin untuk refund.")
                 return
-            link = db.conn.execute("SELECT * FROM links WHERE id=?",
-                                   (link_id,)).fetchone()
-            if not link:
-                await msg.reply("Pembayaran diterima, tapi file tidak ditemukan. "
-                                "Hubungi admin.")
+            state = db.record_purchase(user.id, link_id, pay.total_amount,
+                                       pay.telegram_payment_charge_id)
+            if state == "done":
                 return
-            # Link pribadi per pembeli: terikat akunnya, tidak bisa dibagi.
             items = [(r["message_id"], r["file_unique_id"], r["caption"])
                      for r in db.link_items(link_id)]
             token = new_token()
             db.create_link(hash_token(token), link["created_by"], items,
                            expires_at=link["expires_at"],
+                           max_downloads=link["max_downloads"],
+                           password_hash=link["password_hash"],
                            label=link["label"], bound_user_id=user.id)
             await msg.reply(
                 "✅ Pembayaran diterima! Ini link pribadimu (hanya bekerja "
                 f"untuk akunmu):\n🔗 {await deep_link(token)}")
-            await deliver(msg, link, user=user)
+            if link["password_hash"] and not password_ok:
+                pending_password[user.id] = (link["token_hash"],
+                                             time.time() + 600)
+                await msg.reply("🔐 File ini berpassword. Kirim password-nya:")
+            else:
+                await deliver(msg, link, user=user)
+            db.mark_fulfilled(pay.telegram_payment_charge_id)
             try:
                 await app.send_message(cfg.owner_id,
                     f"💰 Link #{link_id} dibeli @{user.username or user.id} "
@@ -419,6 +514,8 @@ def build_client(cfg: Config) -> Client:
 
     @app.on_message(filters.command("premium") & filters.private)
     async def premium_cmd(_, msg: Message):
+        if db.is_banned(msg.from_user.id):
+            return
         db.upsert_user(msg.from_user.id, msg.from_user.username,
                        msg.from_user.first_name)
         if db.is_premium(msg.from_user.id):
@@ -441,9 +538,10 @@ def build_client(cfg: Config) -> Client:
             await msg.reply("📚 Katalog masih kosong. Admin: buat link dengan "
                             "`/genlink --category Video --tags anime,hd`.")
             return
-        buttons = [[InlineKeyboardButton(f"🗂️ {c['name']} ({c['n']})",
-                                         callback_data=f"cat:{c['name']}"[:64])]
-                   for c in cats]
+        buttons = [[InlineKeyboardButton(
+            f"🗂️ {c['name']} ({c['n']})",
+            callback_data="cat:" + hashlib.sha1(
+                c["name"].encode()).hexdigest()[:16])] for c in cats[:50]]
         buttons.append([InlineKeyboardButton("🔥 Terlaris",
                                              callback_data="cat:*")])
         await msg.reply("📚 **Katalog** — pilih kategori, atau ketik "
@@ -452,6 +550,8 @@ def build_client(cfg: Config) -> Client:
 
     @app.on_message(filters.command(["catalog", "katalog"]) & filters.private)
     async def catalog_cmd(_, msg: Message):
+        if db.is_banned(msg.from_user.id):
+            return
         db.upsert_user(msg.from_user.id, msg.from_user.username,
                        msg.from_user.first_name)
         await show_catalog(msg)
@@ -459,7 +559,15 @@ def build_client(cfg: Config) -> Client:
     @app.on_callback_query(filters.regex("^cat:"))
     async def catalog_category(_, query):
         await query.answer()
-        name = query.data[4:]
+        if db.is_banned(query.from_user.id):
+            return
+        key = query.data[4:]
+        name = "*" if key == "*" else next(
+            (c["name"] for c in db.catalog_categories()
+             if hashlib.sha1(c["name"].encode()).hexdigest()[:16] == key), None)
+        if name is None:
+            await query.message.reply("Kategori tidak ditemukan.")
+            return
         rows = db.catalog_links(None if name == "*" else name)
         if not rows:
             await query.message.reply("Kategori ini kosong.")
@@ -477,6 +585,9 @@ def build_client(cfg: Config) -> Client:
         await open_link(query.message, link, query.from_user)
 
     async def inline_search(_, query):
+        if db.is_banned(query.from_user.id):
+            await query.answer([], cache_time=5)
+            return
         keyword = (query.query or "").strip()
         rows = db.catalog_links(keyword=keyword or None, limit=20)
         me = await app.get_me()
@@ -492,7 +603,7 @@ def build_client(cfg: Config) -> Client:
             results.append(InlineQueryResultArticle(
                 title=catalog_title(r), description=desc,
                 input_message_content=InputTextMessageContent(
-                    f"📦 **{name}**\n{desc}\n{url}"),
+                    f"📦 **{md_escape(name)}**\n{md_escape(desc)}\n{url}"),
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("📥 Ambil file", url=url)]])))
         await query.answer(results, cache_time=30,
@@ -503,9 +614,8 @@ def build_client(cfg: Config) -> Client:
 
     @app.on_message(filters.command("backup") & filters.private & admin)
     async def backup_cmd(_, msg: Message):
-        import shutil
         dest = f"backup-{time.strftime('%Y%m%d-%H%M%S')}.db"
-        shutil.copy(cfg.database_path, dest)
+        db.backup_to(dest)
         await msg.reply_document(dest, caption="💾 Backup database bot. "
                                  "Simpan di tempat aman — berisi data pengguna.")
         pathlib.Path(dest).unlink(missing_ok=True)
@@ -515,7 +625,9 @@ def build_client(cfg: Config) -> Client:
         rows = db.catalog_links(limit=10000)
         lines = ["id,label,alias,category,tags,price_stars,downloads,expires_at"]
         for r in rows:
-            esc = lambda v: str(v or "").replace(",", ";")
+            def esc(v):
+                t = str(v or "").replace(",", ";").replace("\n", " ")
+                return "'" + t if t[:1] in ("=", "+", "-", "@") else t
             lines.append(",".join(map(esc, [r["id"], r["label"], r["alias"],
                 r["category"], r["tags"], r["price_stars"], r["downloads"],
                 r["expires_at"]])))
@@ -541,7 +653,7 @@ def build_client(cfg: Config) -> Client:
                 await handle_token(msg, parts[1].strip())
             return
         await msg.reply(
-            cfg.start_message.format(first_name=msg.from_user.first_name or "teman"),
+            cfg.start_message.replace("{first_name}", msg.from_user.first_name or "teman"),
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("📖 Bantuan", callback_data="help")]]))
 
@@ -553,15 +665,13 @@ def build_client(cfg: Config) -> Client:
     @app.on_callback_query(filters.regex("^deliver$"))
     async def deliver_button(_, query):
         await query.answer()
-        token_hash = pending_delivery.pop(query.from_user.id, None)
-        link = db.get_link(token_hash) if token_hash else None
-        if not link or link["revoked"]:
-            await query.message.reply("❌ Link tidak ditemukan atau sudah dicabut.")
+        entry = pending_delivery.pop(query.from_user.id, None)
+        if not entry or entry[1] < time.time():
+            await query.message.reply("⌛ Panel kedaluwarsa. Buka lagi link-nya.")
             return
-        if link["max_downloads"] and link["downloads"] >= link["max_downloads"]:
-            await query.message.reply("🚫 Kuota unduh link ini sudah habis.")
-            return
-        await deliver(query.message, link, user=query.from_user)
+        link = db.get_link(entry[0])
+        await open_link(query.message, link, query.from_user,
+                        password_ok=True, skip_ads=True)
 
     @app.on_message(filters.command("help") & filters.private)
     async def help_cmd(_, msg: Message):
@@ -627,11 +737,15 @@ def build_client(cfg: Config) -> Client:
             await store_and_link(msg, msg.reply_to_message, opts)
         except ValueError as e:
             await msg.reply(f"⚠️ {e}")
+        except Exception:
+            log.exception("genlink gagal")
+            await msg.reply("❌ Gagal membuat link. Pastikan bot admin di "
+                            "database channel, lalu coba lagi.")
 
     @app.on_message(filters.command("batch") & filters.private & admin)
     async def batch(_, msg: Message):
         args = msg.command[1:]
-        nums = [a for a in args if a.isdigit()]
+        nums = args[:2] if len(args) >= 2 and all(a.isdigit() for a in args[:2]) else []
         if len(nums) < 2:
             await msg.reply("Pakai: `/batch <id_awal> <id_akhir> [--expires 7d]`\n"
                             "ID adalah nomor pesan di database channel.")
@@ -652,7 +766,11 @@ def build_client(cfg: Config) -> Client:
         if not items:
             await msg.reply("Tidak ada post ditemukan pada rentang itu.")
             return
-        opts = parse_options([a for a in args if not a.isdigit()])
+        try:
+            opts = parse_options(args[2:])
+        except ValueError as e:
+            await msg.reply(f"⚠️ {e}")
+            return
         await reply_link(msg, items, opts, video=batch_video)
 
     @app.on_message(filters.private & admin & ~filters.command(
@@ -665,6 +783,13 @@ def build_client(cfg: Config) -> Client:
         if not (msg.media or msg.text):
             return
         await store_and_link(msg, msg, parse_options([]))
+
+    def resolve_link(text: str):
+        """Terima token, alias, atau URL penuh t.me/bot?start=..."""
+        text = (text or "").strip()
+        if "start=" in text:
+            text = text.split("start=", 1)[1].split("&")[0]
+        return db.get_link_by_alias(text) or db.get_link(hash_token(text))
 
     # --- admin: manage ---------------------------------------------------
     @app.on_message(filters.command("links") & filters.private & admin)
@@ -686,8 +811,8 @@ def build_client(cfg: Config) -> Client:
 
     @app.on_message(filters.command("revoke") & filters.private & admin)
     async def revoke(_, msg: Message):
-        m = TOKEN_IN_TEXT.search(msg.text.split(maxsplit=1)[1]) if len(msg.command) > 1 else None
-        ok = bool(m) and db.revoke(hash_token(m.group(1)))
+        link = resolve_link(msg.command[1]) if len(msg.command) > 1 else None
+        ok = bool(link) and db.revoke_by_id(link["id"])
         await msg.reply("✅ Link dicabut." if ok else "Link tidak ditemukan/sudah dicabut.")
 
     @app.on_message(filters.command("extend") & filters.private & admin)
@@ -695,13 +820,13 @@ def build_client(cfg: Config) -> Client:
         if len(msg.command) < 3:
             await msg.reply("Pakai: `/extend <token|link> <durasi>` contoh `/extend abc 7d`")
             return
-        m = TOKEN_IN_TEXT.search(msg.command[1])
+        link = resolve_link(msg.command[1])
         try:
             seconds = parse_duration(msg.command[2]) or 0
         except ValueError as e:
             await msg.reply(f"⚠️ {e}")
             return
-        ok = bool(m) and seconds > 0 and db.extend(hash_token(m.group(1)), seconds)
+        ok = bool(link) and seconds > 0 and db.extend_by_id(link["id"], seconds)
         await msg.reply("✅ Masa aktif link diperpanjang." if ok else "Link tidak ditemukan.")
 
     @app.on_message(filters.command("search") & filters.private & admin)
@@ -745,61 +870,99 @@ def build_client(cfg: Config) -> Client:
         if not source and not text:
             await msg.reply("Reply pesan dengan `/broadcast`, atau `/broadcast teks`.")
             return
-        users = db.all_user_ids()
-        progress = await msg.reply(f"📣 Broadcast ke {len(users)} user…")
-        sent = failed = 0
-        for uid in users:
+        if broadcast_lock.locked():
+            await msg.reply("⏳ Broadcast lain sedang berjalan.")
+            return
+        async with broadcast_lock:
+            users = db.all_user_ids()
+            progress = await msg.reply(f"📣 Broadcast ke {len(users)} user…")
+            sent = failed = 0
+            for uid in users:
+                for attempt in range(2):
+                    try:
+                        if source:
+                            await source.copy(uid)
+                        else:
+                            await app.send_message(uid, text)
+                        sent += 1
+                        break
+                    except FloodWait as e:
+                        if attempt == 0:
+                            await asyncio.sleep(min(e.value, 300))
+                            continue
+                        failed += 1
+                    except (UserIsBlocked, InputUserDeactivated):
+                        db.remove_user(uid)
+                        failed += 1
+                        break
+                    except Exception:
+                        failed += 1
+                        break
+                await asyncio.sleep(0.05)
             try:
-                if source:
-                    await source.copy(uid)
-                else:
-                    await app.send_message(uid, text)
-                sent += 1
-            except FloodWait as e:
-                await asyncio.sleep(e.value)
-            except (UserIsBlocked, InputUserDeactivated):
-                db.remove_user(uid)
-                failed += 1
+                await progress.edit(
+                    f"✅ Broadcast selesai: {sent} terkirim, {failed} gagal.")
             except Exception:
-                failed += 1
-            await asyncio.sleep(0.05)
-        await progress.edit(f"✅ Broadcast selesai: {sent} terkirim, {failed} gagal/dibersihkan.")
+                pass
 
     # --- password replies from non-admins --------------------------------
     @app.on_message(filters.private & filters.text & ~admin
-                    & ~filters.command(["start", "help", "ping", "premium"]))
+                    & ~filters.command(["start", "help", "ping", "premium",
+                                        "catalog", "katalog"]))
     async def password_reply(_, msg: Message):
-        token_hash = pending_password.pop(msg.from_user.id, None)
-        if not token_hash:
+        if db.is_banned(msg.from_user.id):
             return
-        link = db.get_link(token_hash)
-        if link and link["password_hash"] and verify_password(msg.text.strip(),
-                                                             link["password_hash"]):
-            await gate_or_deliver(msg, link)
+        entry = pending_password.get(msg.from_user.id)
+        if not entry:
+            return
+        if entry[1] < time.time():
+            pending_password.pop(msg.from_user.id, None)
+            await msg.reply("⌛ Sesi password kedaluwarsa. Buka lagi link-nya.")
+            return
+        now = time.time()
+        attempts = [t for t in password_attempts.get(msg.from_user.id, [])
+                    if now - t < 600]
+        if len(attempts) >= 5:
+            await msg.reply("🚫 Terlalu banyak tebakan. Coba lagi 10 menit lagi.")
+            return
+        attempts.append(now)
+        password_attempts[msg.from_user.id] = attempts
+        link = db.get_link(entry[0])
+        ok = bool(link and link["password_hash"]) and await asyncio.to_thread(
+            verify_password, msg.text.strip(), link["password_hash"])
+        if ok:
+            pending_password.pop(msg.from_user.id, None)
+            password_attempts.pop(msg.from_user.id, None)
+            await open_link(msg, link, msg.from_user, password_ok=True)
         else:
-            await msg.reply("❌ Password salah. Buka lagi link-nya untuk mencoba lagi.")
+            await msg.reply("❌ Password salah.")
 
     async def cleanup_loop():
         while True:
-            if cfg.expiry_reminder_hours > 0:
-                for row in db.expiring_links(cfg.expiry_reminder_hours * 3600):
-                    db.mark_expiry_reminded(row["id"])
+            try:
+                if cfg.expiry_reminder_hours > 0:
+                    for row in db.expiring_links(cfg.expiry_reminder_hours * 3600):
+                        try:
+                            name = md_escape(row["label"] or row["alias"]
+                                             or f"link #{row['id']}")
+                            await app.send_message(
+                                row["created_by"],
+                                f"⏳ **{name}** akan kedaluwarsa dalam "
+                                f"{format_duration(row['expires_at'] - int(time.time()))} "
+                                f"(sudah diunduh {row['downloads']}x). "
+                                "Perpanjang dengan `/extend <link> 7d` bila masih perlu.")
+                            db.mark_expiry_reminded(row["id"])
+                        except Exception:
+                            log.exception("pengingat kedaluwarsa gagal")
+                for row in db.due_deliveries():
                     try:
-                        name = row["label"] or row["alias"] or f"link #{row['id']}"
-                        await app.send_message(
-                            row["created_by"],
-                            f"⏳ **{name}** akan kedaluwarsa dalam "
-                            f"{format_duration(row['expires_at'] - int(time.time()))} "
-                            f"(sudah diunduh {row['downloads']}x). "
-                            "Perpanjang dengan `/extend <link> 7d` bila masih perlu.")
+                        await app.delete_messages(row["chat_id"],
+                                                  row["message_id"])
+                        db.clear_delivery(row["chat_id"], row["message_id"])
                     except Exception:
-                        pass
-            for row in db.due_deliveries():
-                try:
-                    await app.delete_messages(row["chat_id"], row["message_id"])
-                except Exception:
-                    pass
-                db.clear_delivery(row["chat_id"], row["message_id"])
+                        pass  # dicoba lagi putaran berikutnya
+            except Exception:
+                log.exception("cleanup loop error, lanjut putaran berikut")
             await asyncio.sleep(30)
 
     app._cleanup_loop = cleanup_loop  # started by main()
@@ -811,11 +974,13 @@ HELP_TEXT = """📖 **Bantuan**
 **Umum**
 /start — mulai / ambil file dari link
 /help — panduan ini
-/ping — cek bot aktif\n/premium — beli/perpanjang Premium (Telegram Stars)\n/catalog — jelajahi katalog per kategori
+/ping — cek bot aktif
+/premium — beli/perpanjang Premium (Telegram Stars)\n/catalog — jelajahi katalog per kategori
 
 **Admin**
 Kirim/forward file ke bot → otomatis dibuatkan link
-/menu — menu admin (tombol)\n/genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once`
+/menu — menu admin (tombol)
+/genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once`
 /batch — `/batch <id_awal> <id_akhir>` satu link untuk banyak post
 /links — 10 link terakhir + statistik unduh
 /revoke — `/revoke <token|link>`
