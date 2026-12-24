@@ -61,6 +61,9 @@ Bot sejenis (seperti teledrop-bot) hanya bisa membuat link yang kedaluwarsa.
 | 🔔 **Notifikasi unduhan realtime** | ❌ | ✅ owner tahu saat file diambil |
 | ⏰ **Pengingat kedaluwarsa** | ❌ | ✅ sebelum link hangus |
 | 🛠️ **Menu admin tombol inline** | ❌ | ✅ `/menu` |
+| ⭐ **Jual file via Telegram Stars** | ❌ | ✅ `--price 50` — bayar di bot, file terkirim otomatis |
+| 👑 **Tier Premium** | ❌ | ✅ `/premium` — bebas join channel & sponsor |
+| 🔒 **Link pribadi per pembeli** | ❌ | ✅ terikat akun pembeli, tidak bisa dibagi |
 
 ### 🎯 Untuk siapa?
 
@@ -198,6 +201,9 @@ Similar bots (like teledrop-bot) can only make expiring links.
 | 🔔 **Realtime download notifications** | ❌ | ✅ the owner knows the moment a file is taken |
 | ⏰ **Expiry reminders** | ❌ | ✅ before a link dies |
 | 🛠️ **Inline admin menu** | ❌ | ✅ `/menu` |
+| ⭐ **Sell files via Telegram Stars** | ❌ | ✅ `--price 50` — pay in-bot, file delivered automatically |
+| 👑 **Premium tier** | ❌ | ✅ `/premium` — no channel joins, no sponsor buttons |
+| 🔒 **Per-buyer private links** | ❌ | ✅ bound to the buyer's account, cannot be shared |
 
 ### 🎯 Who is it for?
 
