@@ -1,7 +1,26 @@
 services:
   bot:
     build: .
+    image: muse-and-i:1.1.0
     restart: unless-stopped
     env_file: .env
+    environment:
+      TZ: Asia/Jakarta
     volumes:
       - ./data:/app/data
+    # Filesystem root read-only; hanya volume data + /tmp yang bisa ditulis.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
