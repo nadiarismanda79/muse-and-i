@@ -54,6 +54,10 @@ class DB:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(links)")}
         if "alias" not in cols:
             self.conn.execute("ALTER TABLE links ADD COLUMN alias TEXT")
+        if "category" not in cols:
+            self.conn.execute("ALTER TABLE links ADD COLUMN category TEXT")
+        if "tags" not in cols:
+            self.conn.execute("ALTER TABLE links ADD COLUMN tags TEXT")
         if "price_stars" not in cols:
             self.conn.execute("ALTER TABLE links ADD COLUMN price_stars INTEGER")
         if "bound_user_id" not in cols:
@@ -106,14 +110,15 @@ class DB:
     # links -------------------------------------------------------------
     def create_link(self, token_hash, created_by, items, expires_at=None,
                     max_downloads=None, password_hash=None, label=None,
-                    alias=None, price_stars=None, bound_user_id=None) -> int:
+                    alias=None, price_stars=None, bound_user_id=None,
+                    category=None, tags=None) -> int:
         cur = self._run(
             "INSERT INTO links(token_hash,created_by,created_at,expires_at,"
-            "max_downloads,password_hash,label,alias,price_stars,bound_user_id)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "max_downloads,password_hash,label,alias,price_stars,bound_user_id,"
+            "category,tags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (token_hash, created_by, int(time.time()), expires_at,
              max_downloads, password_hash, label, alias, price_stars,
-             bound_user_id))
+             bound_user_id, category, tags))
         link_id = cur.lastrowid
         with self._lock:
             self.conn.executemany(
@@ -251,6 +256,34 @@ class DB:
                 "premium_users": q(
                     "SELECT COUNT(*) FROM users WHERE premium_until>?".replace(
                         "?", str(int(time.time()))))}
+
+    # katalog (Fase 3) ---------------------------------------------------
+    _CATALOG_WHERE = ("revoked=0 AND bound_user_id IS NULL "
+                      "AND (expires_at IS NULL OR expires_at>?)")
+
+    def catalog_categories(self):
+        return self.conn.execute(
+            f"SELECT COALESCE(category,'Umum') AS name, COUNT(*) AS n FROM links "
+            f"WHERE {self._CATALOG_WHERE} GROUP BY name ORDER BY n DESC",
+            (int(time.time()),)).fetchall()
+
+    def catalog_links(self, category=None, keyword=None, limit=20):
+        sql = (f"SELECT * FROM links WHERE {self._CATALOG_WHERE}")
+        params = [int(time.time())]
+        if category:
+            sql += " AND COALESCE(category,'Umum')=? COLLATE NOCASE"
+            params.append(category)
+        if keyword:
+            sql += (" AND (label LIKE ? OR alias LIKE ? OR category LIKE ? "
+                    "OR tags LIKE ?)")
+            params += [f"%{keyword}%"] * 4
+        sql += " ORDER BY downloads DESC, id DESC LIMIT ?"
+        params.append(limit)
+        return self.conn.execute(sql, params).fetchall()
+
+    def get_link_by_id(self, link_id):
+        return self.conn.execute("SELECT * FROM links WHERE id=?",
+                                 (link_id,)).fetchone()
 
     # deliveries (persistent auto-delete) -------------------------------
     def schedule_delete(self, chat_id, message_id, delete_at):
