@@ -6,10 +6,12 @@
 .git
 .github
 .venv
+venv
 data
 __pycache__
 *.db
 *.db-wal
+*.db-journal
 *.db-shm
 *.db.lock
 backup-*.db

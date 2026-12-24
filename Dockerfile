@@ -8,9 +8,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY main.py .
 # Kode read-only untuk user runtime; hanya /app/data yang bisa ditulis.
-RUN useradd -m botuser \
+RUN useradd -m -u 1000 botuser \
  && mkdir -p /app/data \
  && chown -R botuser:botuser /app/data \
+ && chmod 700 /app/data \
  && chmod -R a-w /app/app /app/main.py
 USER botuser
 VOLUME ["/app/data"]

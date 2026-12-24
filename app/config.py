@@ -8,7 +8,37 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
+import urllib.parse
 from dataclasses import dataclass, field
+
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+KNOWN_ENV_VARS = {
+    "API_ID", "API_HASH", "BOT_TOKEN", "OWNER_ID", "DB_CHANNEL", "ADMINS",
+    "FORCE_SUB_CHANNELS", "FORCE_SUB_POOL", "FORCE_SUB_FIXED",
+    "FORCE_SUB_ACTIVE", "FORCE_SUB_ROTATE_DAYS", "FORCE_SUB_MODE",
+    "FORCE_SUB_RECHECK_HOURS", "FORCE_SUB_LOCK_DAYS",
+    "FORCE_SUB_INVITE_LINKS", "DEFAULT_LINK_TTL", "AUTO_DELETE_SECONDS",
+    "PROTECT_CONTENT", "VIDEO_LINK_TTL", "VIDEO_AUTO_DELETE_SECONDS",
+    "ADS_ENABLED", "ADS_COUNT", "ADS_LINKS", "ADS_BUTTON_TEXT",
+    "NOTIFY_DOWNLOADS", "EXPIRY_REMINDER_HOURS", "QR_ENABLED",
+    "PREMIUM_PRICE_STARS", "PREMIUM_DAYS", "PREMIUM_INCLUDES_PAID_LINKS",
+    "DATABASE_PATH", "EVENTS_RETENTION_DAYS", "START_MESSAGE",
+    "FORCE_SUB_MESSAGE",
+}
+# Prefix variabel bot: nama tak dikenal dengan prefix ini hampir pasti
+# typo (mis. FORCE_SUB_MOD) dan ditolak, bukan diabaikan diam-diam.
+# Variabel sistem/Docker (TZ, PATH, HOSTNAME, PYTHON*) tidak kena.
+KNOWN_ENV_PREFIXES = (
+    "FORCE_SUB_", "ADS_", "PREMIUM_", "VIDEO_", "AUTO_DELETE_",
+    "DEFAULT_LINK_", "EXPIRY_", "EVENTS_", "NOTIFY_", "QR_",
+    "PROTECT_", "START_", "DATABASE_", "API_", "BOT_", "OWNER_",
+    "DB_", "ADMIN",
+)
+_BOT_TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
+_API_HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_CHANNEL_ID_RE = re.compile(r"^-100\d+$")
 
 
 def _fail(name: str, msg: str):
@@ -26,15 +56,26 @@ def _bool(name: str, raw: str | None, default: bool) -> bool:
     _fail(name, f"nilai boolean tidak valid {raw!r} (pakai true/false)")
 
 
+def _check_url(name: str, url: str, invite: bool = False):
+    if any(c.isspace() for c in url):
+        _fail(name, f"URL tidak valid {url!r} (mengandung spasi)")
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc \
+            or ("." not in parsed.netloc
+                and parsed.hostname != "localhost"):
+        _fail(name, f"URL tidak valid {url!r} (contoh: "
+                    "https://contoh.com/halaman)")
+    if invite and parsed.hostname not in ("t.me", "telegram.me"):
+        _fail(name, f"URL invite harus domain t.me, bukan {url!r}")
+
+
 def _urls(name: str, raw: str) -> list[str]:
     out = []
     for part in (raw or "").replace(";", ",").split(","):
         part = part.strip()
         if not part:
             continue
-        if not part.startswith(("http://", "https://")):
-            _fail(name, f"URL tidak valid {part!r} (harus diawali http:// "
-                        "atau https://)")
+        _check_url(name, part)
         out.append(part)
     return out
 
@@ -51,11 +92,11 @@ def _ids(name: str, raw: str, kind: str) -> list[int]:
         except ValueError:
             _fail(name, f"ID tidak valid {part!r} (harus angka, bukan "
                         "@username; contoh channel -1001234567890)")
-        if kind == "user" and value <= 0:
-            _fail(name, f"ID user harus positif, bukan {value}")
-        if kind == "channel" and value >= 0:
-            _fail(name, f"ID channel harus negatif (bentuk -100...), "
+        if kind == "user" and not 1 <= value <= 2**63 - 1:
+            _fail(name, f"ID user harus positif dan masuk akal, "
                         f"bukan {value}")
+        if kind == "channel" and not _CHANNEL_ID_RE.match(part):
+            _fail(name, f"ID channel harus bentuk -100..., bukan {value}")
         out.append(value)
     return list(dict.fromkeys(out))
 
@@ -76,10 +117,9 @@ def _invite_links(name: str, raw: str) -> dict[int, str]:
         except ValueError:
             _fail(name, f"ID channel tidak valid {cid_raw!r}")
         url = url.strip()
-        if cid >= 0:
-            _fail(name, f"ID channel harus negatif, bukan {cid}")
-        if not url.startswith(("http://", "https://")):
-            _fail(name, f"URL invite tidak valid {url!r}")
+        if not _CHANNEL_ID_RE.match(cid_raw.strip()):
+            _fail(name, f"ID channel harus bentuk -100..., bukan {cid}")
+        _check_url(name, url, invite=True)
         out[cid] = url
     return out
 
@@ -149,6 +189,21 @@ class Config:
             if os.environ[name].strip().upper().startswith("REPLACE"):
                 _fail(name, "masih berisi nilai contoh REPLACE_* dari "
                             ".env.example; isi nilai aslinya")
+        unknown = sorted(
+            k for k in os.environ
+            if k not in KNOWN_ENV_VARS
+            and k.startswith(KNOWN_ENV_PREFIXES))
+        if unknown:
+            _fail(", ".join(unknown),
+                  "variabel tidak dikenal (typo?) — bot menolak start "
+                  "daripada mengabaikannya diam-diam. Periksa ejaannya "
+                  "terhadap .env.example.")
+        if not _API_HASH_RE.match(os.environ["API_HASH"].strip()):
+            _fail("API_HASH", "harus 32 karakter heksadesimal dari "
+                              "my.telegram.org")
+        if not _BOT_TOKEN_RE.match(os.environ["BOT_TOKEN"].strip()):
+            _fail("BOT_TOKEN", "format tidak valid (bentuknya "
+                               "123456789:AAE... dari @BotFather)")
 
         def _int(name, default, lo, hi):
             raw = os.getenv(name, default)
@@ -184,11 +239,21 @@ class Config:
                   f"harus strict/balanced/loose, bukan {mode_raw!r}")
 
         database_path = os.getenv("DATABASE_PATH", "data/bot.db").strip()
+        # Path relatif di-resolve terhadap folder project, bukan cwd:
+        # systemd/cron dari folder lain tidak membuat bot "kehilangan"
+        # database-nya.
+        if database_path and not pathlib.PurePath(
+                database_path).parent.name:
+            _fail("DATABASE_PATH",
+                  "harus menyertakan folder, contoh data/bot.db — file "
+                  "session & heartbeat tinggal di folder yang sama")
+        if database_path and not pathlib.PurePath(
+                database_path).is_absolute():
+            database_path = str(PROJECT_ROOT / database_path)
         if not database_path or database_path == ":memory:":
             _fail("DATABASE_PATH", "tidak boleh kosong (database temporer "
                                    "akan menghilangkan semua data)")
-        if not pathlib.PurePath(database_path).parent.name and \
-                not pathlib.PurePath(database_path).is_absolute():
+        if not pathlib.PurePath(database_path).parent.name:
             _fail("DATABASE_PATH",
                   "harus menyertakan folder, contoh data/bot.db — file "
                   "session & heartbeat tinggal di folder yang sama")
@@ -214,24 +279,63 @@ class Config:
                   f"{active} lebih besar dari jumlah channel di "
                   f"FORCE_SUB_POOL ({len(pool)}); samakan atau kurangi")
 
+        legacy = _ids("FORCE_SUB_CHANNELS",
+                      os.getenv("FORCE_SUB_CHANNELS", ""), "channel")
+        fixed = _ids("FORCE_SUB_FIXED",
+                     os.getenv("FORCE_SUB_FIXED", ""), "channel")
+        if pool and legacy:
+            _fail("FORCE_SUB_CHANNELS",
+                  "terisi bersamaan dengan FORCE_SUB_POOL — daftar legacy "
+                  "akan diabaikan rotasi. Kosongkan salah satu: pakai "
+                  "FORCE_SUB_FIXED untuk channel yang selalu wajib.")
+        db_channel_raw = os.getenv("DB_CHANNEL", "").strip()
+        if not _CHANNEL_ID_RE.match(db_channel_raw):
+            _fail("DB_CHANNEL", "harus ID channel bentuk -100..., "
+                                f"bukan {db_channel_raw!r}")
+        db_channel = int(db_channel_raw)
+        if db_channel in {*fixed, *pool, *legacy}:
+            _fail("DB_CHANNEL",
+                  "sama dengan channel force-subscribe — pengguna yang "
+                  "join demi force-sub akan melihat seluruh gudang file. "
+                  "DB_CHANNEL harus channel privat terpisah.")
+        invite_links = _invite_links(
+            "FORCE_SUB_INVITE_LINKS",
+            os.getenv("FORCE_SUB_INVITE_LINKS", ""))
+        stray_invites = sorted(set(invite_links)
+                               - {*fixed, *pool, *legacy})
+        if stray_invites:
+            _fail("FORCE_SUB_INVITE_LINKS",
+                  f"invite untuk channel yang tidak ada di daftar "
+                  f"force-subscribe: {stray_invites} (typo ID?)")
+
+        def _display(name, default, limit):
+            value = os.getenv(name, default).replace("\\n", "\n")
+            if not value.strip():
+                _fail(name, "tidak boleh kosong")
+            if len(value) > limit:
+                _fail(name, f"maksimal {limit} karakter")
+            return value
+
+        start_message = _display("START_MESSAGE", cls.start_message, 4096)
+        force_sub_message = _display(
+            "FORCE_SUB_MESSAGE", cls.force_sub_message, 4096)
+        ads_button_text = _display(
+            "ADS_BUTTON_TEXT", cls.ads_button_text, 100)
+
         return cls(
             api_id=_int("API_ID", "0", 1, 2**63 - 1),
             api_hash=os.environ["API_HASH"].strip(),
             bot_token=os.environ["BOT_TOKEN"].strip(),
             owner_id=_int("OWNER_ID", "0", 1, 2**63 - 1),
-            db_channel=_int("DB_CHANNEL", "0", -(2**63), -1),
+            db_channel=db_channel,
             admins=_ids("ADMINS", os.getenv("ADMINS", ""), "user"),
-            force_sub_channels=_ids(
-                "FORCE_SUB_CHANNELS", os.getenv("FORCE_SUB_CHANNELS", ""),
-                "channel"),
+            force_sub_channels=legacy,
             database_path=database_path,
             default_link_ttl=_duration("DEFAULT_LINK_TTL", "7d"),
             auto_delete_seconds=_int(
                 "AUTO_DELETE_SECONDS", "0", 0, 30 * 86400),
-            start_message=os.getenv(
-                "START_MESSAGE", cls.start_message).replace("\\n", "\n"),
-            force_sub_message=os.getenv(
-                "FORCE_SUB_MESSAGE", cls.force_sub_message).replace("\\n", "\n"),
+            start_message=start_message,
+            force_sub_message=force_sub_message,
             protect_content=_bool(
                 "PROTECT_CONTENT", os.getenv("PROTECT_CONTENT"), True),
             video_link_ttl=_duration("VIDEO_LINK_TTL", "never"),
@@ -240,19 +344,16 @@ class Config:
             ads_enabled=ads_enabled,
             ads_count=ads_count,
             ads_links=ads_links,
-            ads_button_text=os.getenv("ADS_BUTTON_TEXT", cls.ads_button_text),
+            ads_button_text=ads_button_text,
             force_sub_pool=pool,
-            force_sub_fixed=_ids(
-                "FORCE_SUB_FIXED", os.getenv("FORCE_SUB_FIXED", ""), "channel"),
+            force_sub_fixed=fixed,
             force_sub_active=active,
             force_sub_rotate_days=_int("FORCE_SUB_ROTATE_DAYS", "3", 1, 365),
             force_sub_mode=mode,
             force_sub_recheck_hours=_float(
                 "FORCE_SUB_RECHECK_HOURS", "6", 0.1, 720),
             force_sub_lock_days=_int("FORCE_SUB_LOCK_DAYS", "30", 1, 365),
-            force_sub_invite_links=_invite_links(
-                "FORCE_SUB_INVITE_LINKS",
-                os.getenv("FORCE_SUB_INVITE_LINKS", "")),
+            force_sub_invite_links=invite_links,
             notify_downloads=_bool(
                 "NOTIFY_DOWNLOADS", os.getenv("NOTIFY_DOWNLOADS"), True),
             expiry_reminder_hours=_float(

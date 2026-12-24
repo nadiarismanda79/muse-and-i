@@ -8,6 +8,7 @@ __pycache__/
 data/
 *.db
 *.db-wal
+*.db-journal
 *.db-shm
 *.db.lock
 backup-*.db

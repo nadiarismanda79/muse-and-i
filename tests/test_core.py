@@ -2,6 +2,7 @@ import asyncio
 import os
 import sqlite3
 import sys
+import pathlib
 import tempfile
 import threading
 import time
@@ -206,7 +207,9 @@ class PaymentDBTest(unittest.TestCase):
             None, 1, None, "File", 1)
         self.assertEqual(bound_id, bound2)
         self.assertFalse(created2)
-        self.assertEqual(self.db.stats()["links_total"], 2)
+        # links_total hanya link non-bound; bound dihitung terpisah.
+        self.assertEqual(self.db.stats()["links_total"], 1)
+        self.assertEqual(self.db.stats()["bound_links"], 1)
 
     def test_fulfill_premium_idempotent_and_refund(self):
         self.db.record_payment_received("p1", 9, None, 100, "XTR",
@@ -334,7 +337,8 @@ class MigrationTest(unittest.TestCase):
 
 class ConfigTest(unittest.TestCase):
     BASE = {
-        "API_ID": "123", "API_HASH": "abc", "BOT_TOKEN": "1:token",
+        "API_ID": "123", "API_HASH": "a" * 32,
+        "BOT_TOKEN": "123456789:" + "A" * 35,
         "OWNER_ID": "111", "DB_CHANNEL": "-100999",
     }
 
@@ -348,7 +352,9 @@ class ConfigTest(unittest.TestCase):
         cfg = self.from_env()
         self.assertEqual(cfg.force_sub_mode, "balanced")
         self.assertEqual(cfg.premium_price_stars, 100)
-        self.assertEqual(cfg.database_path, "data/bot.db")
+        self.assertTrue(cfg.database_path.endswith(
+            os.path.join("data", "bot.db")))
+        self.assertTrue(os.path.isabs(cfg.database_path))
 
     def test_invalid_matrix_fails_fast(self):
         cases = [
@@ -375,6 +381,17 @@ class ConfigTest(unittest.TestCase):
             {"ADMINS": "-111"},
             {"FORCE_SUB_CHANNELS": "12345"},
             {"PROTECT_CONTENT": "mungkin"},
+            # Fase D: cross-field & format kredensial.
+            {"FORCE_SUB_CHANNELS": "-100999"},  # sama dengan DB_CHANNEL
+            {"FORCE_SUB_POOL": "-1001", "FORCE_SUB_CHANNELS": "-1002"},
+            {"FORCE_SUB_MOD": "strict"},  # typo prefix dikenal
+            {"API_HASH": "bukan-hex"},
+            {"BOT_TOKEN": "token-aneh"},
+            {"DB_CHANNEL": "-999"},
+            {"START_MESSAGE": "   "},
+            {"ADS_LINKS": "https://"},
+            {"FORCE_SUB_INVITE_LINKS": "-1005=https://evil.example/x"},
+            {"FORCE_SUB_INVITE_LINKS": "-1005=https://t.me/+abc"},
         ]
         for case in cases:
             if case == {"FORCE_SUB_MODE": "strict "}:
@@ -479,6 +496,7 @@ if HAS_PYROGRAM:
 
     class FakeClient:
         def __init__(self, *args, **kwargs):
+            self.kwargs = kwargs
             self.sent = []
             self.invoices = []
             self.copies = []
@@ -507,9 +525,12 @@ if HAS_PYROGRAM:
             return types.SimpleNamespace(id=999, username="testbot")
 
         async def get_chat(self, chat_id):
+            from pyrogram.enums import ChatType
             return types.SimpleNamespace(
-                id=chat_id, title=f"Channel {chat_id}",
-                username=f"chan{abs(chat_id)}")
+                id=chat_id, title=f"Channel {chat_id}", type=ChatType.CHANNEL,
+                # DB channel (-1001) privat; force-sub punya username.
+                username=None if chat_id == -1001
+                else f"chan{abs(chat_id)}")
 
         async def get_chat_member(self, chat_id, user_id):
             if user_id == 999:
@@ -571,7 +592,7 @@ if HAS_PYROGRAM:
         msg = FakeMessage(user)
         msg.successful_payment = types.SimpleNamespace(
             currency=currency, total_amount=amount,
-            invoice_payload=payload, telegram_payment_charge_id=charge,
+            payload=payload, telegram_payment_charge_id=charge,
             provider_payment_charge_id="prov")
         return msg
 
@@ -603,13 +624,17 @@ if HAS_PYROGRAM:
             # Redelivery pembayaran yang sama: tidak ada link/kiriman kedua.
             msg2 = payment_msg(buyer, f"link:{lid}:50", 50, "charge-1")
             await app._handlers["paid"](app, msg2)
-            self.assertEqual(db.stats()["links_total"], 2)
+            self.assertEqual(db.stats()["links_total"], 1)
+            self.assertEqual(db.stats()["bound_links"], 1)
             self.assertEqual(app.copies, [])
             # Password benar -> file terkirim dari link pribadi.
             pw = FakeMessage(buyer, text="rahasia")
-            await app._handlers["password_reply"](app, pw)
+            from pyrogram import StopPropagation
+            with self.assertRaises(StopPropagation):
+                await app._handlers["password_reply"](app, pw)
             self.assertEqual(len(app.copies), 1)
-            self.assertEqual(db.get_link_by_id(lid)["downloads"], 0)
+            # Counter induk dikreditkan siklus pengiriman pembeli.
+            self.assertEqual(db.get_link_by_id(lid)["downloads"], 1)
 
         async def test_paid_quota_is_per_buyer(self):
             app, db, _ = make_app()
@@ -621,13 +646,14 @@ if HAS_PYROGRAM:
                                   f"charge-{uid}")
                 await app._handlers["paid"](app, msg)
             self.assertEqual(len(app.copies), 2)
-            self.assertEqual(db.get_link_by_id(lid)["downloads"], 0)
-            # Pembeli pertama membuka lagi: kuota pribadinya sudah habis.
+            self.assertEqual(db.get_link_by_id(lid)["downloads"], 2)
+            # Pembeli pertama membuka lagi: bound mati -> ditawari beli
+            # ulang (invoice baru), bukan terkunci selamanya.
             buyer = FakeUser(3)
             msg = FakeMessage(buyer)
             await app._open_link(msg, db.get_link_by_id(lid), buyer)
             self.assertEqual(len(app.copies), 2)
-            self.assertTrue(any("Kuota" in t for t, _ in msg.replies))
+            self.assertEqual(len(app.invoices), 1)
 
         async def test_premium_redelivery_and_refund(self):
             app, db, _ = make_app()
@@ -754,7 +780,7 @@ if HAS_PYROGRAM:
             clock[0] = t0 + 10 * 86400
             self.assertEqual(await app._force_sub_ok(3), [])
 
-        async def test_deliver_partial_releases_quota(self):
+        async def test_deliver_partial_journal_retry_only_failed(self):
             app, db, _ = make_app()
             lid = db.create_link(hash_token(new_token()), 1,
                                  [(10, "u", "a"), (11, "v", "b")],
@@ -764,9 +790,30 @@ if HAS_PYROGRAM:
             msg = FakeMessage(user)
             await app._open_link(msg, db.get_link_by_id(lid), user)
             self.assertEqual(len(app.copies), 1)
+            # Parsial MENGONSUMSI kuota (jurnal), bukan mengembalikan.
+            self.assertEqual(db.get_link_by_id(lid)["downloads"], 1)
+            # Retry hanya mengirim item yang gagal, tanpa kuota baru.
+            msg2 = FakeMessage(user)
+            await app._open_link(msg2, db.get_link_by_id(lid), user)
+            self.assertEqual([c[2] for c in app.copies], [10, 11])
+            # Siklus lengkap: buka lagi kena kuota habis.
+            msg3 = FakeMessage(user)
+            await app._open_link(msg3, db.get_link_by_id(lid), user)
+            self.assertEqual(len(app.copies), 2)
+            self.assertTrue(any("Kuota" in t for t, _ in msg3.replies))
+
+        async def test_deliver_zero_sent_returns_quota(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "a")], max_downloads=1)
+            app.copy_failures[10] = RuntimeError("gagal")
+            user = FakeUser(3)
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
             self.assertEqual(db.get_link_by_id(lid)["downloads"], 0)
-            self.assertTrue(any("tidak terpotong" in t
-                                for t, _ in msg.replies))
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
+            self.assertEqual(len(app.copies), 1)
 
         async def test_broadcast_queue_resume_and_floodwait(self):
             app, db, _ = make_app()
@@ -813,7 +860,7 @@ if HAS_PYROGRAM:
                 "c1", lid, 3, hash_token(new_token()), [(10, "u", "f")],
                 None, None, None, "F", 1)
             query = types.SimpleNamespace(
-                id="q1", invoice_payload=f"link:{lid}:50",
+                id="q1", payload=f"link:{lid}:50",
                 from_user=FakeUser(3), total_amount=50, currency="XTR")
             await app._handlers["pre_checkout"](app, query)
             self.assertEqual(app.pre_checkout_answers[0][1], False)
@@ -829,6 +876,247 @@ if HAS_PYROGRAM:
             await asyncio.sleep(2.3)
             self.assertEqual(db.stats()["links_total"], 1)
             self.assertEqual(db.stats()["files"], 3)
+
+    class FaseAFRegressionTest(unittest.IsolatedAsyncioTestCase):
+        async def test_skip_updates_false_and_preflight(self):
+            app, db, _ = make_app(force_sub_channels=[-10])
+            self.assertIs(app.kwargs.get("skip_updates"), False)
+            await app._preflight()  # DB privat CHANNEL + bot admin fsub
+
+        async def test_real_pyrofork_payment_contract(self):
+            from pyrogram.types import (PaymentRefunded, PreCheckoutQuery,
+                                        SuccessfulPayment, User)
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], price_stars=50)
+            buyer = User(id=3, first_name="B", username="buyer")
+            query = PreCheckoutQuery(
+                id="q-real", from_user=buyer, currency="XTR",
+                total_amount=50, payload=f"link:{lid}:50")
+            await app._handlers["pre_checkout"](app, query)
+            self.assertEqual(app.pre_checkout_answers[-1][1], True)
+            msg = FakeMessage(FakeUser(3))
+            msg.successful_payment = SuccessfulPayment(
+                currency="XTR", total_amount=50,
+                payload=f"link:{lid}:50",
+                telegram_payment_charge_id="real-1",
+                provider_payment_charge_id="prov")
+            await app._handlers["paid"](app, msg)
+            self.assertTrue(db.has_active_purchase(3, lid))
+            self.assertEqual(len(app.copies), 1)
+            refund_msg = FakeMessage(FakeUser(3))
+            refund_msg.payment_refunded = PaymentRefunded(
+                user=buyer, currency="XTR", total_amount=50,
+                telegram_payment_charge_id="real-1",
+                provider_payment_charge_id="prov",
+                payload=f"link:{lid}:50")
+            await app._handlers["payment_refunded"](app, refund_msg)
+            self.assertFalse(db.has_active_purchase(3, lid))
+
+        async def test_admin_password_not_double_processed(self):
+            from pyrogram import StopPropagation
+            app, db, _ = make_app()
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "f")],
+                password_hash=hash_password("rahasia"))
+            admin = FakeUser(1)
+            await app._open_link(FakeMessage(admin),
+                                 db.get_link_by_id(lid), admin)
+            pw = FakeMessage(admin, text="rahasia")
+            with self.assertRaises(StopPropagation):
+                await app._handlers["password_reply"](app, pw)
+            # Tidak ada link baru dari teks password.
+            self.assertEqual(db.stats()["links_total"], 1)
+
+        async def test_revoke_cascade_and_extend_bound(self):
+            app, db, _ = make_app()
+            expires = int(time.time()) + 86400
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], price_stars=10,
+                                 expires_at=expires)
+            await app._handlers["paid"](
+                app, payment_msg(FakeUser(3), f"link:{lid}:10", 10, "rc-1"))
+            bound = db.bound_link_for_purchase(3, lid)
+            self.assertEqual(bound["parent_link_id"], lid)
+            db.extend_by_id(lid, 86400)
+            self.assertGreater(
+                db.get_link_by_id(bound["id"])["expires_at"], expires)
+            changed, buyers = db.revoke_cascade(lid)
+            self.assertTrue(changed)
+            self.assertEqual(buyers, [3])
+            self.assertTrue(db.get_link_by_id(bound["id"])["revoked"])
+            self.assertFalse(db.has_active_purchase(3, lid))
+
+        async def test_rebuy_after_bound_quota_dead(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], price_stars=10,
+                                 max_downloads=1)
+            await app._handlers["paid"](
+                app, payment_msg(FakeUser(3), f"link:{lid}:10", 10, "rb-1"))
+            self.assertFalse(db.has_active_purchase(3, lid))
+            # Beli lagi diizinkan pre-checkout.
+            query = types.SimpleNamespace(
+                id="q-rb", payload=f"link:{lid}:10",
+                from_user=FakeUser(3), total_amount=10, currency="XTR")
+            await app._handlers["pre_checkout"](app, query)
+            self.assertEqual(app.pre_checkout_answers[-1][1], True)
+            await app._handlers["paid"](
+                app, payment_msg(FakeUser(3), f"link:{lid}:10", 10, "rb-2"))
+            self.assertEqual(len(app.copies), 2)
+
+        async def test_resume_unverified_received_rejected(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], price_stars=50)
+            # Baris received jumlah salah (simulasi crash sebelum verify).
+            db.record_payment_received("bad-resume", 3, lid, 5, "XTR",
+                                       f"link:{lid}:50")
+            user = FakeUser(3)
+            msg = FakeMessage(user)
+            await app._open_link(msg, db.get_link_by_id(lid), user)
+            self.assertEqual(db.get_purchase("bad-resume")["status"],
+                             "rejected")
+            self.assertEqual(app.copies, [])
+
+        async def test_fulfill_after_refund_rejected_and_premium_interval(self):
+            db = DB(":memory:")
+            db.upsert_user(9, "b", "B")
+            db.record_payment_received("x1", 9, None, 100, "XTR",
+                                       "premium:100", premium_days=30)
+            db.mark_refunded("x1")
+            with self.assertRaises(ValueError):
+                db.fulfill_premium("x1", 9, 30)
+            # Refund premium lama tidak memotong premium baru.
+            now = int(time.time())
+            db.record_payment_received("old", 9, None, 100, "XTR",
+                                       "premium:100", premium_days=30)
+            db.fulfill_premium("old", 9, 30, now=now - 40 * 86400)
+            db.record_payment_received("new", 9, None, 100, "XTR",
+                                       "premium:100", premium_days=30)
+            until, _ = db.fulfill_premium("new", 9, 30, now=now)
+            db.mark_refunded("old", now=now)
+            self.assertEqual(db.premium_until(9), until)
+            self.assertTrue(db.is_premium(9))
+
+        async def test_password_lockout(self):
+            db = DB(":memory:")
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(1, "u", "f")],
+                                 password_hash=hash_password("rahasia"))
+            locked = 0
+            for uid in range(100, 120):
+                _n, locked = db.record_password_guess(lid, uid)
+            self.assertGreater(locked, time.time())
+            self.assertGreater(db.password_locked_until(lid), time.time())
+
+        async def test_admin_tier_own_links_only(self):
+            app, db, _ = make_app()
+            owner_link = db.create_link(hash_token(new_token()), 1,
+                                        [(10, "u", "f")], alias="milikowner")
+            admin = FakeUser(2)
+            msg = FakeMessage(admin, command=["revoke", "milikowner"])
+            await app._handlers["revoke"](app, msg)
+            self.assertFalse(db.get_link_by_id(owner_link)["revoked"])
+            self.assertTrue(any("miliknya" in t or "buatannya" in t
+                                for t, _ in msg.replies))
+            # Broadcast khusus owner.
+            msg = FakeMessage(admin, text="/broadcast halo",
+                              command=["broadcast", "halo"])
+            await app._handlers["broadcast"](app, msg)
+            self.assertTrue(any("owner" in t for t, _ in msg.replies))
+
+        async def test_broadcast_zero_recipients_and_floodwait_no_burn(self):
+            app, db, _ = make_app()
+            bid = db.create_broadcast(1, "text", "halo", None, None, [])
+            await app._process_broadcast_batch()
+            self.assertIsNotNone(db.get_broadcast(bid)["done_at"])
+            db.upsert_user(3, "a", "A")
+            bid2 = db.create_broadcast(1, "copy", None, -1001, 77, [3])
+            app.copy_failures[77] = FloodWait(120)
+            await app._process_broadcast_batch()
+            row = db.next_broadcast_recipients(
+                now=int(time.time()) + 1000)[0]
+            self.assertEqual(row["broadcast_id"], bid2)
+            self.assertEqual(row["attempts"], 0)  # FloodWait tak membakar
+
+        async def test_inline_only_user_not_broadcast_recipient(self):
+            db = DB(":memory:")
+            db.upsert_user(5, "inline", "I", started=False)
+            db.upsert_user(6, "chat", "C", started=True)
+            self.assertEqual(db.all_user_ids(), [6])
+            self.assertFalse(db.user_broadcastable(5))
+
+        async def test_schema_future_and_migration_v2_bound(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "bot.db")
+                conn = sqlite3.connect(path)
+                conn.executescript(
+                    "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);"
+                    "INSERT INTO meta VALUES('schema_version','99');")
+                conn.commit(); conn.close()
+                with self.assertRaises(RuntimeError):
+                    DB(path)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "bot.db")
+                db = DB(path)
+                lid = db.create_link(hash_token(new_token()), 1,
+                                     [(1, "u", "f")], price_stars=10)
+                db.record_payment_received("m1", 3, lid, 10, "XTR",
+                                           f"link:{lid}:10")
+                bound_id, _ = db.fulfill_link_purchase(
+                    "m1", lid, 3, hash_token(new_token()), [(1, "u", "f")],
+                    None, None, None, "F", 1)
+                # Simulasikan v2: hapus parent + turunkan versi.
+                db.conn.execute(
+                    "UPDATE links SET parent_link_id=NULL WHERE id=?",
+                    (bound_id,))
+                db.conn.execute(
+                    "UPDATE meta SET value='2' WHERE key='schema_version'")
+                db.conn.commit(); db.close()
+                db = DB(path)
+                self.assertEqual(
+                    db.get_link_by_id(bound_id)["parent_link_id"], lid)
+                db.close()
+
+        async def test_catalog_umum_vs_general_and_alias_rules(self):
+            from app.bot import parse_options
+            db = DB(":memory:")
+            db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
+                           label="UmumAsli", category="Umum", public=True)
+            db.create_link(hash_token(new_token()), 1, [(2, "v", "g")],
+                           label="TanpaKategori", public=True)
+            cats = {(c["name"], c["general"]): c["n"]
+                    for c in db.catalog_categories()}
+            self.assertEqual(cats[("Umum", 0)], 1)
+            self.assertEqual(cats[("Umum", 1)], 1)
+            self.assertEqual(
+                [r["label"] for r in db.catalog_links(
+                    category="Umum", general=True)], ["TanpaKategori"])
+            with self.assertRaises(ValueError):
+                parse_options(["--alias", "12345"])
+            with self.assertRaises(ValueError):
+                parse_options(["--password", "abc"])
+            with self.assertRaises(ValueError):
+                db.create_link(hash_token(new_token()), 1, [])
+
+        async def test_heartbeat_future_rejected(self):
+            from app import healthcheck
+            with tempfile.TemporaryDirectory() as tmp:
+                dbpath = os.path.join(tmp, "bot.db")
+                with mock.patch.dict(os.environ,
+                                     {"DATABASE_PATH": dbpath}):
+                    pathlib.Path(tmp, "heartbeat").write_text(
+                        str(int(time.time()) + 3600))
+                    self.assertEqual(healthcheck.main(), 1)
+                    pathlib.Path(tmp, "heartbeat").write_text(
+                        str(int(time.time())))
+                    self.assertEqual(healthcheck.main(), 0)
+
+        async def test_dedup_claim_update(self):
+            db = DB(":memory:")
+            self.assertTrue(db.claim_update("m:1:2:genlink"))
+            self.assertFalse(db.claim_update("m:1:2:genlink"))
 
 
 if __name__ == "__main__":
