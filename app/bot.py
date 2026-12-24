@@ -1,0 +1,390 @@
+"""Telegram file-sharing bot (Pyrofork / MTProto).
+
+Admin sends/forwards a file -> bot copies it to the database channel and
+returns a deep link. Anyone opening the link (after optional force-subscribe
+and password checks) receives a copy; delivered copies can auto-delete.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+
+from pyrogram import Client, filters
+from pyrogram.enums import ChatMemberStatus
+from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from .config import Config
+from .db import DB
+from .ratelimit import RateLimiter
+from .tokens import (format_duration, hash_password, hash_token, new_token,
+                     parse_duration, valid_token_format, verify_password)
+
+log = logging.getLogger("muse-and-i")
+STARTED = time.time()
+TOKEN_IN_TEXT = re.compile(r"(?:start=)?([A-Za-z0-9_-]{16,64})")
+
+
+def parse_options(args: list[str]) -> dict:
+    """--expires 7d --max 100 --password rahasia --once --force --label teks"""
+    opts = {"expires": None, "max": None, "password": None,
+            "once": False, "force": False, "label": None}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--once":
+            opts["once"], opts["max"] = True, 1
+        elif a == "--force":
+            opts["force"] = True
+        elif a in ("--expires", "--max", "--password", "--label") and i + 1 < len(args):
+            i += 1
+            key = a[2:]
+            opts[key] = int(args[i]) if key == "max" else args[i]
+        i += 1
+    return opts
+
+
+def media_info(msg: Message) -> tuple[str | None, str | None]:
+    media = (msg.document or msg.video or msg.audio or msg.photo
+             or msg.animation or msg.voice or msg.video_note or msg.sticker)
+    unique = getattr(media, "file_unique_id", None)
+    caption = msg.caption or getattr(media, "file_name", None) or msg.text
+    return unique, caption
+
+
+def build_client(cfg: Config) -> Client:
+    db = DB(cfg.database_path)
+    limiter = RateLimiter(capacity=8, refill_per_second=0.4)
+    pending_password: dict[int, str] = {}  # user_id -> token_hash
+    app = Client("muse-and-i", api_id=cfg.api_id, api_hash=cfg.api_hash,
+                 bot_token=cfg.bot_token, in_memory=True)
+    admin = filters.user(list(cfg.admin_ids))
+
+    async def deep_link(token: str) -> str:
+        me = await app.get_me()
+        return f"https://t.me/{me.username}?start={token}"
+
+    async def force_sub_ok(user_id: int) -> list[int]:
+        missing = []
+        for ch in cfg.force_sub_channels:
+            try:
+                member = await app.get_chat_member(ch, user_id)
+                if member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
+                    missing.append(ch)
+            except Exception:
+                missing.append(ch)
+        return missing
+
+    async def make_link(msg: Message, items, opts) -> str:
+        token = new_token()
+        ttl = (parse_duration(opts["expires"]) if opts["expires"]
+               else cfg.default_link_ttl)
+        expires_at = int(time.time()) + ttl if ttl else None
+        db.create_link(
+            hash_token(token), msg.from_user.id, items,
+            expires_at=expires_at, max_downloads=opts["max"],
+            password_hash=hash_password(opts["password"]) if opts["password"] else None,
+            label=opts["label"])
+        lines = [f"🔗 {await deep_link(token)}",
+                 f"📦 {len(items)} file • ⏳ {format_duration(ttl)}"]
+        if opts["max"]:
+            lines.append(f"⬇️ Maksimal {opts['max']}x unduh")
+        if opts["password"]:
+            lines.append("🔐 Dilindungi password")
+        return "\n".join(lines)
+
+    async def store_and_link(msg: Message, source: Message, opts) -> None:
+        unique, caption = media_info(source)
+        if unique and not opts["force"]:
+            existing = db.find_by_file_unique_id(unique)
+            if existing:
+                await msg.reply(
+                    "♻️ File ini sudah pernah dibuatkan link (link lama masih "
+                    "aktif, token tidak bisa ditampilkan ulang karena hanya "
+                    "hash-nya yang disimpan).\nPakai `--force` untuk membuat "
+                    "link baru, atau `/links` untuk melihat statistiknya.")
+                return
+        copied = await source.copy(cfg.db_channel)
+        unique2, caption2 = media_info(copied)
+        await msg.reply(await make_link(
+            msg, [(copied.id, unique2 or unique, caption2 or caption)], opts))
+
+    async def deliver(msg: Message, link) -> None:
+        items = db.link_items(link["id"])
+        sent = []
+        for item in items:
+            m = await app.copy_message(
+                msg.chat.id, cfg.db_channel, item["message_id"],
+                protect_content=cfg.protect_content)
+            sent.append(m)
+        db.record_download(link["id"], msg.from_user.id)
+        if cfg.auto_delete_seconds > 0:
+            delete_at = int(time.time()) + cfg.auto_delete_seconds
+            for m in sent:
+                db.schedule_delete(m.chat.id, m.id, delete_at)
+            await msg.reply(
+                f"⏱️ File akan terhapus otomatis dalam "
+                f"{format_duration(cfg.auto_delete_seconds)}. Simpan sekarang.")
+
+    async def handle_token(msg: Message, token: str) -> None:
+        if not valid_token_format(token):
+            await msg.reply("Link tidak valid.")
+            return
+        link = db.get_link(hash_token(token))
+        if not link or link["revoked"]:
+            await msg.reply("❌ Link tidak ditemukan atau sudah dicabut.")
+            return
+        if link["expires_at"] and link["expires_at"] < time.time():
+            await msg.reply("⌛ Link sudah kedaluwarsa.")
+            return
+        if link["max_downloads"] and link["downloads"] >= link["max_downloads"]:
+            await msg.reply("🚫 Kuota unduh link ini sudah habis.")
+            return
+        missing = await force_sub_ok(msg.from_user.id)
+        if missing:
+            buttons = []
+            for ch in missing:
+                try:
+                    chat = await app.get_chat(ch)
+                    if chat.username:
+                        buttons.append([InlineKeyboardButton(
+                            f"Join {chat.title}", url=f"https://t.me/{chat.username}")])
+                except Exception:
+                    pass
+            await msg.reply(cfg.force_sub_message,
+                            reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
+            return
+        if link["password_hash"]:
+            pending_password[msg.from_user.id] = link["token_hash"]
+            await msg.reply("🔐 Link ini dilindungi password. Kirim password-nya:")
+            return
+        await deliver(msg, link)
+
+    # --- user commands -------------------------------------------------
+    @app.on_message(filters.command("start") & filters.private)
+    async def start(_, msg: Message):
+        db.upsert_user(msg.from_user.id, msg.from_user.username,
+                       msg.from_user.first_name)
+        if db.is_banned(msg.from_user.id):
+            return
+        if not limiter.allow(msg.from_user.id):
+            await msg.reply("🐢 Terlalu cepat, coba lagi sebentar lagi.")
+            return
+        parts = msg.text.split(maxsplit=1)
+        if len(parts) > 1:
+            await handle_token(msg, parts[1].strip())
+            return
+        await msg.reply(
+            cfg.start_message.format(first_name=msg.from_user.first_name or "teman"),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("📖 Bantuan", callback_data="help")]]))
+
+    @app.on_callback_query(filters.regex("^help$"))
+    async def help_button(_, query):
+        await query.message.reply(HELP_TEXT)
+        await query.answer()
+
+    @app.on_message(filters.command("help") & filters.private)
+    async def help_cmd(_, msg: Message):
+        await msg.reply(HELP_TEXT)
+
+    @app.on_message(filters.command("ping") & filters.private)
+    async def ping(_, msg: Message):
+        t0 = time.time()
+        m = await msg.reply("🏓 Pong!")
+        await m.edit(f"🏓 Pong! `{int((time.time() - t0) * 1000)} ms`")
+
+    # --- admin: create links -------------------------------------------
+    @app.on_message(filters.command("genlink") & filters.private & admin)
+    async def genlink(_, msg: Message):
+        if not msg.reply_to_message:
+            await msg.reply("Reply file/post yang mau dibuatkan link dengan "
+                            "`/genlink [--expires 7d] [--max 100] "
+                            "[--password rahasia] [--once]`")
+            return
+        try:
+            opts = parse_options(msg.command[1:])
+            await store_and_link(msg, msg.reply_to_message, opts)
+        except ValueError as e:
+            await msg.reply(f"⚠️ {e}")
+
+    @app.on_message(filters.command("batch") & filters.private & admin)
+    async def batch(_, msg: Message):
+        args = msg.command[1:]
+        nums = [a for a in args if a.isdigit()]
+        if len(nums) < 2:
+            await msg.reply("Pakai: `/batch <id_awal> <id_akhir> [--expires 7d]`\n"
+                            "ID adalah nomor pesan di database channel.")
+            return
+        first, last = sorted((int(nums[0]), int(nums[1])))
+        if last - first > 500:
+            await msg.reply("Maksimal 501 post per batch.")
+            return
+        items = []
+        async for m in app.get_chat_history(cfg.db_channel, limit=last - first + 1,
+                                            offset_id=last + 1):
+            if first <= m.id <= last and not m.empty:
+                unique, caption = media_info(m)
+                items.append((m.id, unique, caption))
+        items.sort()
+        if not items:
+            await msg.reply("Tidak ada post ditemukan pada rentang itu.")
+            return
+        opts = parse_options([a for a in args if not a.isdigit()])
+        await msg.reply(await make_link(msg, items, opts))
+
+    @app.on_message(filters.private & admin & ~filters.command(
+        ["start", "help", "ping", "genlink", "batch", "links", "revoke",
+         "extend", "stats", "users", "ban", "unban", "broadcast", "search"]))
+    async def admin_upload(_, msg: Message):
+        if msg.text and msg.text.startswith("/"):
+            await msg.reply("Command tidak dikenal. Lihat /help")
+            return
+        if not (msg.media or msg.text):
+            return
+        await store_and_link(msg, msg, parse_options([]))
+
+    # --- admin: manage ---------------------------------------------------
+    @app.on_message(filters.command("links") & filters.private & admin)
+    async def links(_, msg: Message):
+        rows = db.recent_links(10)
+        if not rows:
+            await msg.reply("Belum ada link.")
+            return
+        lines = ["🔗 **10 link terakhir**"]
+        for r in rows:
+            state = "dicabut" if r["revoked"] else (
+                "kedaluwarsa" if r["expires_at"] and r["expires_at"] < time.time()
+                else "aktif")
+            lines.append(
+                f"#{r['id']} • {r['items']} file • ⬇️ {r['downloads']}x "
+                f"({r['unique_users']} user) • {state}"
+                + (f" • {r['label']}" if r["label"] else ""))
+        await msg.reply("\n".join(lines))
+
+    @app.on_message(filters.command("revoke") & filters.private & admin)
+    async def revoke(_, msg: Message):
+        m = TOKEN_IN_TEXT.search(msg.text.split(maxsplit=1)[1]) if len(msg.command) > 1 else None
+        ok = bool(m) and db.revoke(hash_token(m.group(1)))
+        await msg.reply("✅ Link dicabut." if ok else "Link tidak ditemukan/sudah dicabut.")
+
+    @app.on_message(filters.command("extend") & filters.private & admin)
+    async def extend(_, msg: Message):
+        if len(msg.command) < 3:
+            await msg.reply("Pakai: `/extend <token|link> <durasi>` contoh `/extend abc 7d`")
+            return
+        m = TOKEN_IN_TEXT.search(msg.command[1])
+        try:
+            seconds = parse_duration(msg.command[2]) or 0
+        except ValueError as e:
+            await msg.reply(f"⚠️ {e}")
+            return
+        ok = bool(m) and seconds > 0 and db.extend(hash_token(m.group(1)), seconds)
+        await msg.reply("✅ Masa aktif link diperpanjang." if ok else "Link tidak ditemukan.")
+
+    @app.on_message(filters.command("search") & filters.private & admin)
+    async def search(_, msg: Message):
+        if len(msg.command) < 2:
+            await msg.reply("Pakai: `/search kata_kunci`")
+            return
+        rows = db.search(" ".join(msg.command[1:]))
+        if not rows:
+            await msg.reply("Tidak ditemukan.")
+            return
+        await msg.reply("\n".join(
+            f"#{r['id']} • ⬇️ {r['downloads']}x • {(r['caption'] or '-')[:80]}"
+            for r in rows))
+
+    @app.on_message(filters.command(["stats", "users"]) & filters.private & admin)
+    async def stats(_, msg: Message):
+        s = db.stats()
+        up = int(time.time() - STARTED)
+        await msg.reply(
+            f"📊 **Statistik**\n👥 User: {s['users']}\n🔗 Link aktif: {s['links']}\n"
+            f"📦 File tersimpan: {s['files']}\n⬇️ Total unduh: {s['downloads']}\n"
+            f"⏱️ Uptime: {up // 3600}j {(up % 3600) // 60}m")
+
+    @app.on_message(filters.command(["ban", "unban"]) & filters.private & admin)
+    async def ban(_, msg: Message):
+        if len(msg.command) < 2 or not msg.command[1].isdigit():
+            await msg.reply(f"Pakai: `/{msg.command[0]} <user_id>`")
+            return
+        banned = msg.command[0] == "ban"
+        db.set_banned(int(msg.command[1]), banned)
+        await msg.reply("🚫 User diban." if banned else "✅ Ban dicabut.")
+
+    @app.on_message(filters.command("broadcast") & filters.private & admin)
+    async def broadcast(_, msg: Message):
+        source = msg.reply_to_message
+        text = msg.text.split(maxsplit=1)[1] if len(msg.command) > 1 else None
+        if not source and not text:
+            await msg.reply("Reply pesan dengan `/broadcast`, atau `/broadcast teks`.")
+            return
+        users = db.all_user_ids()
+        progress = await msg.reply(f"📣 Broadcast ke {len(users)} user…")
+        sent = failed = 0
+        for uid in users:
+            try:
+                if source:
+                    await source.copy(uid)
+                else:
+                    await app.send_message(uid, text)
+                sent += 1
+            except FloodWait as e:
+                await asyncio.sleep(e.value)
+            except (UserIsBlocked, InputUserDeactivated):
+                db.remove_user(uid)
+                failed += 1
+            except Exception:
+                failed += 1
+            await asyncio.sleep(0.05)
+        await progress.edit(f"✅ Broadcast selesai: {sent} terkirim, {failed} gagal/dibersihkan.")
+
+    # --- password replies from non-admins --------------------------------
+    @app.on_message(filters.private & filters.text & ~admin
+                    & ~filters.command(["start", "help", "ping"]))
+    async def password_reply(_, msg: Message):
+        token_hash = pending_password.pop(msg.from_user.id, None)
+        if not token_hash:
+            return
+        link = db.get_link(token_hash)
+        if link and link["password_hash"] and verify_password(msg.text.strip(),
+                                                             link["password_hash"]):
+            await deliver(msg, link)
+        else:
+            await msg.reply("❌ Password salah. Buka lagi link-nya untuk mencoba lagi.")
+
+    async def cleanup_loop():
+        while True:
+            for row in db.due_deliveries():
+                try:
+                    await app.delete_messages(row["chat_id"], row["message_id"])
+                except Exception:
+                    pass
+                db.clear_delivery(row["chat_id"], row["message_id"])
+            await asyncio.sleep(30)
+
+    app._cleanup_loop = cleanup_loop  # started by main()
+    return app
+
+
+HELP_TEXT = """📖 **Bantuan**
+
+**Umum**
+/start — mulai / ambil file dari link
+/help — panduan ini
+/ping — cek bot aktif
+
+**Admin**
+Kirim/forward file ke bot → otomatis dibuatkan link
+/genlink — reply file: `/genlink --expires 7d --max 100 --password rahasia --once`
+/batch — `/batch <id_awal> <id_akhir>` satu link untuk banyak post
+/links — 10 link terakhir + statistik unduh
+/revoke — `/revoke <token|link>`
+/extend — `/extend <token|link> 7d`
+/search — cari file dari caption/nama
+/stats — statistik bot
+/ban, /unban — `/ban <user_id>`
+/broadcast — reply pesan atau `/broadcast teks`"""

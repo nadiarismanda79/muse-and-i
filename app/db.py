@@ -1,0 +1,168 @@
+"""SQLite storage (stdlib only — no external database needed to deploy).
+
+Tables: users, links, link_items, deliveries (persistent auto-delete),
+events (per-link analytics).
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
+  banned INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS links(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT UNIQUE NOT NULL,
+  created_by INTEGER NOT NULL, created_at INTEGER NOT NULL,
+  expires_at INTEGER, max_downloads INTEGER, downloads INTEGER NOT NULL DEFAULT 0,
+  password_hash TEXT, revoked INTEGER NOT NULL DEFAULT 0, label TEXT);
+CREATE TABLE IF NOT EXISTS link_items(
+  link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+  message_id INTEGER NOT NULL, file_unique_id TEXT, caption TEXT,
+  PRIMARY KEY(link_id, message_id));
+CREATE TABLE IF NOT EXISTS deliveries(
+  chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, delete_at INTEGER NOT NULL,
+  PRIMARY KEY(chat_id, message_id));
+CREATE TABLE IF NOT EXISTS events(
+  link_id INTEGER NOT NULL, user_id INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_items_unique ON link_items(file_unique_id);
+CREATE INDEX IF NOT EXISTS idx_deliveries_due ON deliveries(delete_at);
+"""
+
+
+class DB:
+    def __init__(self, path: str):
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self._lock = threading.Lock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.executescript(SCHEMA)
+        self.conn.commit()
+
+    def _run(self, sql, params=()):
+        with self._lock:
+            cur = self.conn.execute(sql, params)
+            self.conn.commit()
+            return cur
+
+    # users -------------------------------------------------------------
+    def upsert_user(self, user_id, username, first_name):
+        self._run(
+            "INSERT INTO users VALUES(?,?,?,0,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,"
+            " first_name=excluded.first_name",
+            (user_id, username, first_name, int(time.time())),
+        )
+
+    def is_banned(self, user_id) -> bool:
+        row = self.conn.execute(
+            "SELECT banned FROM users WHERE user_id=?", (user_id,)).fetchone()
+        return bool(row and row["banned"])
+
+    def set_banned(self, user_id, banned: bool):
+        self._run("INSERT INTO users(user_id,banned,joined_at) VALUES(?,?,?) "
+                  "ON CONFLICT(user_id) DO UPDATE SET banned=excluded.banned",
+                  (user_id, int(banned), int(time.time())))
+
+    def remove_user(self, user_id):
+        self._run("DELETE FROM users WHERE user_id=?", (user_id,))
+
+    def all_user_ids(self) -> list[int]:
+        return [r[0] for r in self.conn.execute(
+            "SELECT user_id FROM users WHERE banned=0")]
+
+    def user_count(self) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    # links -------------------------------------------------------------
+    def create_link(self, token_hash, created_by, items, expires_at=None,
+                    max_downloads=None, password_hash=None, label=None) -> int:
+        cur = self._run(
+            "INSERT INTO links(token_hash,created_by,created_at,expires_at,"
+            "max_downloads,password_hash,label) VALUES(?,?,?,?,?,?,?)",
+            (token_hash, created_by, int(time.time()), expires_at,
+             max_downloads, password_hash, label))
+        link_id = cur.lastrowid
+        with self._lock:
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO link_items VALUES(?,?,?,?)",
+                [(link_id, m, u, c) for (m, u, c) in items])
+            self.conn.commit()
+        return link_id
+
+    def get_link(self, token_hash):
+        return self.conn.execute(
+            "SELECT * FROM links WHERE token_hash=?", (token_hash,)).fetchone()
+
+    def link_items(self, link_id) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM link_items WHERE link_id=? ORDER BY message_id",
+            (link_id,)).fetchall()
+
+    def find_by_file_unique_id(self, file_unique_id):
+        if not file_unique_id:
+            return None
+        return self.conn.execute(
+            "SELECT l.* FROM links l JOIN link_items i ON i.link_id=l.id "
+            "WHERE i.file_unique_id=? AND l.revoked=0 ORDER BY l.id DESC LIMIT 1",
+            (file_unique_id,)).fetchone()
+
+    def record_download(self, link_id, user_id):
+        self._run("UPDATE links SET downloads=downloads+1 WHERE id=?", (link_id,))
+        self._run("INSERT INTO events VALUES(?,?,?)",
+                  (link_id, user_id, int(time.time())))
+
+    def revoke(self, token_hash) -> bool:
+        return self._run(
+            "UPDATE links SET revoked=1 WHERE token_hash=? AND revoked=0",
+            (token_hash,)).rowcount > 0
+
+    def extend(self, token_hash, seconds: int) -> bool:
+        now = int(time.time())
+        return self._run(
+            "UPDATE links SET expires_at=MAX(COALESCE(expires_at,?),?)+? "
+            "WHERE token_hash=? AND revoked=0",
+            (now, now, seconds, token_hash)).rowcount > 0
+
+    def recent_links(self, limit=10):
+        return self.conn.execute(
+            "SELECT l.*, (SELECT COUNT(*) FROM link_items i WHERE i.link_id=l.id) "
+            "AS items, (SELECT COUNT(DISTINCT user_id) FROM events e "
+            "WHERE e.link_id=l.id) AS unique_users FROM links l "
+            "ORDER BY l.id DESC LIMIT ?", (limit,)).fetchall()
+
+    def search(self, keyword: str, limit=10):
+        return self.conn.execute(
+            "SELECT DISTINCT l.id, l.downloads, l.expires_at, i.caption "
+            "FROM links l JOIN link_items i ON i.link_id=l.id "
+            "WHERE l.revoked=0 AND i.caption LIKE ? ORDER BY l.id DESC LIMIT ?",
+            (f"%{keyword}%", limit)).fetchall()
+
+    def stats(self) -> dict:
+        q = lambda s: self.conn.execute(s).fetchone()[0]
+        return {
+            "users": q("SELECT COUNT(*) FROM users"),
+            "links": q("SELECT COUNT(*) FROM links WHERE revoked=0"),
+            "downloads": q("SELECT COALESCE(SUM(downloads),0) FROM links"),
+            "files": q("SELECT COUNT(*) FROM link_items"),
+        }
+
+    # deliveries (persistent auto-delete) -------------------------------
+    def schedule_delete(self, chat_id, message_id, delete_at):
+        self._run("INSERT OR REPLACE INTO deliveries VALUES(?,?,?)",
+                  (chat_id, message_id, delete_at))
+
+    def due_deliveries(self, now=None):
+        return self.conn.execute(
+            "SELECT * FROM deliveries WHERE delete_at<=?",
+            (now or int(time.time()),)).fetchall()
+
+    def clear_delivery(self, chat_id, message_id):
+        self._run("DELETE FROM deliveries WHERE chat_id=? AND message_id=?",
+                  (chat_id, message_id))
