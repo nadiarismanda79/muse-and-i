@@ -106,10 +106,13 @@ cp .env.example .env   # isi BOT_TOKEN, API_ID, API_HASH, OWNER_ID, DB_CHANNEL
 python main.py
 ```
 
-Atau dengan Docker — satu perintah, selesai:
+Atau dengan Docker:
 
 ```bash
+cp .env.example .env   # isi kelima nilai wajib
+mkdir -p data          # folder persisten database + session
 docker compose up -d --build
+docker compose logs -f # pastikan muncul "Preflight OK" dan bot online
 ```
 
 Yang kamu butuhkan hanya: bot dari [@BotFather](https://t.me/BotFather),
@@ -119,20 +122,25 @@ tanpa server database, tanpa biaya bulanan untuk layanan tambahan.
 
 ### 🕹️ Daftar perintah
 
-**Umum:** `/start` · `/help` · `/ping`
+**Umum:** `/start` · `/help` · `/ping` · `/premium` (beli Premium via Stars)
+· `/catalog` (jelajahi katalog; juga `@bot kata_kunci` inline di chat mana pun)
 
 | Perintah admin | Fungsi |
 |---|---|
-| *(kirim/forward file)* | Otomatis dibuatkan link |
-| `/genlink --expires 7d --max 100 --password x --once` | Link dengan aturan khusus |
-| `/batch <awal> <akhir>` | Satu link untuk rentang post di database channel |
+| *(kirim/forward file atau album)* | Otomatis dibuatkan link (album = satu link) |
+| `/menu` | Menu admin tombol inline |
+| `/genlink --expires 7d --max 100 --password x --once --alias nama --price 50 --category Video --tags a,b --public --label teks --force` | Link dengan aturan khusus; `--public` wajib agar tampil di katalog, `--category/--tags` hanya metadata, `--price` menjual via Stars (`--max` = kuota per pembeli) |
+| `/batch <awal> <akhir> [opsi]` | Satu link untuk rentang post di database channel |
 | `/links` | 10 link terakhir + statistik unduh |
-| `/revoke <token\|link>` | Cabut link seketika |
-| `/extend <token\|link> 7d` | Perpanjang masa aktif |
-| `/search <kata>` | Cari file dari caption/nama |
-| `/stats` | Statistik bot |
-| `/ban` · `/unban <user_id>` | Blokir / buka blokir user |
-| `/broadcast` | Umumkan ke semua pengguna bot |
+| `/revoke <token\|alias\|#id>` | Cabut link seketika |
+| `/publish` · `/unpublish <token\|alias\|#id>` | Tampilkan / tarik link dari katalog |
+| `/extend <token\|alias\|#id> 7d` | Perpanjang masa aktif (link permanen tidak diubah) |
+| `/search <kata>` | Cari dari label/alias/kategori/tag/caption |
+| `/stats` · `/users` | Statistik bot |
+| `/ban` · `/unban <user_id>` | Blokir / buka blokir user (ban admin khusus owner) |
+| `/resetfsub <user_id>` | Reset assignment force-subscribe user |
+| `/broadcast` | Umumkan ke semua pengguna (antrean persisten, aman restart) |
+| `/backup` · `/export` · `/refund <charge_id>` | **Owner saja:** backup database + checksum, ekspor katalog CSV, refund Stars + cabut entitlement |
 
 ### 🔧 Konfigurasi
 
@@ -144,6 +152,25 @@ Semua diatur lewat `.env` (lihat `.env.example`): `DEFAULT_LINK_TTL`,
 bisa menampilkan tombol **sponsor berlabel** untuk tier gratis:
 `ADS_ENABLED`, `ADS_COUNT` (jumlah tombol), `ADS_LINKS`, `ADS_BUTTON_TEXT`.
 ⚠️ Jangan pernah commit `.env` — sudah masuk `.gitignore`.
+
+
+### 💾 Backup & Restore
+
+- **Backup:** owner ketik `/backup` → bot mengirim file database + checksum
+  SHA-256. Simpan di tempat aman (file berisi data pengguna & hash password);
+  verifikasi checksum sebelum restore.
+- **Restore:** 1) matikan bot (`docker compose down`), 2) hapus file lama
+  `data/bot.db`, `data/bot.db-wal`, `data/bot.db-shm`, 3) salin file backup
+  menjadi `data/bot.db`, 4) nyalakan lagi (`docker compose up -d`),
+  5) verifikasi dengan `/stats`. File session Telegram di `data/` tidak
+  termasuk backup database — menyalin seluruh folder `data/` berarti juga
+  menyalin kredensial session bot, perlakukan seperti token.
+- **Satu instance saja:** jangan jalankan dua bot dengan token/database yang
+  sama (mis. lokal + VPS bersamaan); instance kedua ditolak otomatis.
+- **Izin file:** `chmod 600 .env`; folder `data/` hanya untuk user bot.
+- **Konfigurasi salah = bot menolak start** dengan pesan yang menyebut
+  variabelnya (tidak ada nilai yang diubah diam-diam), termasuk channel
+  force-subscribe privat tanpa invite link (`FORCE_SUB_INVITE_LINKS`).
 
 ### ❓ Masih ragu?
 
@@ -249,10 +276,13 @@ cp .env.example .env   # fill in BOT_TOKEN, API_ID, API_HASH, OWNER_ID, DB_CHANN
 python main.py
 ```
 
-Or with Docker — one command and you're done:
+Or with Docker:
 
 ```bash
+cp .env.example .env   # fill in the five required values
+mkdir -p data          # persistent database + session folder
 docker compose up -d --build
+docker compose logs -f # look for "Preflight OK" and the bot online
 ```
 
 All you need: a bot from [@BotFather](https://t.me/BotFather),
@@ -262,20 +292,25 @@ no database server, no monthly bill for extra services.
 
 ### 🕹️ Commands
 
-**Everyone:** `/start` · `/help` · `/ping`
+**Everyone:** `/start` · `/help` · `/ping` · `/premium` (buy Premium with
+Stars) · `/catalog` (browse the catalog; also `@bot keyword` inline anywhere)
 
 | Admin command | What it does |
 |---|---|
-| *(send/forward a file)* | Link created automatically |
-| `/genlink --expires 7d --max 100 --password x --once` | Link with custom rules |
-| `/batch <start> <end>` | One link for a range of database-channel posts |
+| *(send/forward a file or album)* | Link created automatically (album = one link) |
+| `/menu` | Inline-button admin menu |
+| `/genlink --expires 7d --max 100 --password x --once --alias name --price 50 --category Video --tags a,b --public --label text --force` | Link with custom rules; `--public` is required to appear in the catalog, `--category/--tags` are metadata only, `--price` sells via Stars (`--max` = per-buyer quota) |
+| `/batch <start> <end> [options]` | One link for a range of database-channel posts |
 | `/links` | Last 10 links + download statistics |
-| `/revoke <token\|link>` | Revoke a link instantly |
-| `/extend <token\|link> 7d` | Extend a link's lifetime |
-| `/search <keyword>` | Find files by caption/name |
-| `/stats` | Bot statistics |
-| `/ban` · `/unban <user_id>` | Block / unblock a user |
-| `/broadcast` | Announce to all bot users |
+| `/revoke <token\|alias\|#id>` | Revoke a link instantly |
+| `/publish` · `/unpublish <token\|alias\|#id>` | Show / hide a link in the catalog |
+| `/extend <token\|alias\|#id> 7d` | Extend a link's lifetime (permanent links are untouched) |
+| `/search <keyword>` | Search label/alias/category/tags/caption |
+| `/stats` · `/users` | Bot statistics |
+| `/ban` · `/unban <user_id>` | Block / unblock a user (banning admins is owner-only) |
+| `/resetfsub <user_id>` | Reset a user's force-subscribe assignment |
+| `/broadcast` | Announce to all users (persistent queue, restart-safe) |
+| `/backup` · `/export` · `/refund <charge_id>` | **Owner only:** database backup + checksum, catalog CSV export, Stars refund + entitlement revocation |
 
 ### 🔧 Configuration
 
@@ -288,6 +323,25 @@ configures otherwise. The access panel can also show clearly-labelled
 **sponsor buttons** for the free tier: `ADS_ENABLED`, `ADS_COUNT`,
 `ADS_LINKS`, `ADS_BUTTON_TEXT`.
 ⚠️ Never commit `.env` — it's already in `.gitignore`.
+
+
+### 💾 Backup & Restore
+
+- **Backup:** the owner sends `/backup` → the bot replies with the database
+  file + SHA-256 checksum. Store it safely (it contains user data and
+  password hashes); verify the checksum before restoring.
+- **Restore:** 1) stop the bot (`docker compose down`), 2) delete
+  `data/bot.db`, `data/bot.db-wal`, `data/bot.db-shm`, 3) copy the backup
+  in as `data/bot.db`, 4) start again (`docker compose up -d`),
+  5) verify with `/stats`. The Telegram session file in `data/` is not part
+  of the database backup — copying the whole `data/` folder also copies bot
+  session credentials; treat it like the token.
+- **One instance only:** never run two bots on the same token/database
+  (e.g. local + VPS); the second instance is refused automatically.
+- **File permissions:** `chmod 600 .env`; keep `data/` private to the bot user.
+- **Bad configuration = the bot refuses to start** with a message naming the
+  variable (nothing is silently clamped), including private force-subscribe
+  channels without an invite link (`FORCE_SUB_INVITE_LINKS`).
 
 ### ❓ Still hesitating?
 
