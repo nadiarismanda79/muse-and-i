@@ -135,3 +135,20 @@ class Phase2Test(unittest.TestCase):
         row = db.conn.execute("SELECT bound_user_id FROM links WHERE id=?",
                               (lid,)).fetchone()
         self.assertEqual(row[0], 9)
+
+
+class Phase3Test(unittest.TestCase):
+    def test_catalog(self):
+        db = DB(":memory:")
+        db.create_link(hash_token(new_token()), 1, [(1, "u", "f")],
+                       label="Anime HD", category="Video", tags="anime,hd")
+        db.create_link(hash_token(new_token()), 1, [(2, "v", "g")],
+                       label="Ebook Bisnis", category="Ebook", price_stars=50)
+        db.create_link(hash_token(new_token()), 1, [(3, "w", "h")],
+                       label="Pribadi", bound_user_id=9)  # tidak masuk katalog
+        cats = {c["name"]: c["n"] for c in db.catalog_categories()}
+        self.assertEqual(cats, {"Video": 1, "Ebook": 1})
+        self.assertEqual(len(db.catalog_links(category="video")), 1)
+        self.assertEqual(len(db.catalog_links(keyword="anime")), 1)
+        self.assertEqual(len(db.catalog_links(keyword="bisnis")), 1)
+        self.assertEqual(len(db.catalog_links()), 2)
