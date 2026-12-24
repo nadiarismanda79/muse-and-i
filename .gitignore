@@ -1,8 +1,15 @@
 .env
+.env.*
+!.env.example
 *.session
+*.session-journal
 __pycache__/
 .venv/
 data/
 *.db
 *.db-wal
 *.db-shm
+*.db.lock
+backup-*.db
+katalog.csv
+heartbeat
