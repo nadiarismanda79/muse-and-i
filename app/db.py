@@ -48,12 +48,16 @@ class DB:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
         # Migrasi ringan untuk database lama (kolom baru Fase 1).
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(links)")}
         if "alias" not in cols:
             self.conn.execute("ALTER TABLE links ADD COLUMN alias TEXT")
+        if "public" not in cols:
+            self.conn.execute(
+                "ALTER TABLE links ADD COLUMN public INTEGER NOT NULL DEFAULT 0")
         if "category" not in cols:
             self.conn.execute("ALTER TABLE links ADD COLUMN category TEXT")
         if "tags" not in cols:
@@ -63,13 +67,23 @@ class DB:
         if "bound_user_id" not in cols:
             self.conn.execute("ALTER TABLE links ADD COLUMN bound_user_id INTEGER")
         ucols = {r[1] for r in self.conn.execute("PRAGMA table_info(users)")}
+        if "blocked" not in ucols:
+            self.conn.execute(
+                "ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
         if "premium_until" not in ucols:
             self.conn.execute("ALTER TABLE users ADD COLUMN premium_until INTEGER")
         if "expiry_reminded" not in cols:
             self.conn.execute(
                 "ALTER TABLE links ADD COLUMN expiry_reminded INTEGER NOT NULL DEFAULT 0")
+        pcols = {r[1] for r in self.conn.execute("PRAGMA table_info(purchases)")}
+        if "fulfilled" not in pcols:
+            self.conn.execute(
+                "ALTER TABLE purchases ADD COLUMN fulfilled INTEGER NOT NULL DEFAULT 0")
         self.conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_links_alias ON links(alias)")
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_links_alias "
+            "ON links(alias COLLATE NOCASE)")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_link ON events(link_id)")
         self.conn.commit()
 
     def _run(self, sql, params=()):
@@ -98,11 +112,15 @@ class DB:
                   (user_id, int(banned), int(time.time())))
 
     def remove_user(self, user_id):
-        self._run("DELETE FROM users WHERE user_id=?", (user_id,))
+        # Jangan hapus baris: premium_until & catatan ban harus bertahan.
+        self._run("UPDATE users SET blocked=1 WHERE user_id=?", (user_id,))
+
+    def mark_unblocked(self, user_id):
+        self._run("UPDATE users SET blocked=0 WHERE user_id=?", (user_id,))
 
     def all_user_ids(self) -> list[int]:
         return [r[0] for r in self.conn.execute(
-            "SELECT user_id FROM users WHERE banned=0")]
+            "SELECT user_id FROM users WHERE banned=0 AND blocked=0")]
 
     def user_count(self) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -111,20 +129,26 @@ class DB:
     def create_link(self, token_hash, created_by, items, expires_at=None,
                     max_downloads=None, password_hash=None, label=None,
                     alias=None, price_stars=None, bound_user_id=None,
-                    category=None, tags=None) -> int:
+                    category=None, tags=None, public=False) -> int:
         cur = self._run(
             "INSERT INTO links(token_hash,created_by,created_at,expires_at,"
             "max_downloads,password_hash,label,alias,price_stars,bound_user_id,"
-            "category,tags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "category,tags,public) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (token_hash, created_by, int(time.time()), expires_at,
              max_downloads, password_hash, label, alias, price_stars,
-             bound_user_id, category, tags))
+             bound_user_id, category, tags, 1 if public else 0))
         link_id = cur.lastrowid
         with self._lock:
-            self.conn.executemany(
-                "INSERT OR IGNORE INTO link_items VALUES(?,?,?,?)",
-                [(link_id, m, u, c) for (m, u, c) in items])
-            self.conn.commit()
+            try:
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO link_items VALUES(?,?,?,?)",
+                    [(link_id, m, u, c) for (m, u, c) in items])
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                self.conn.execute("DELETE FROM links WHERE id=?", (link_id,))
+                self.conn.commit()
+                raise
         return link_id
 
     def get_link(self, token_hash):
@@ -156,10 +180,15 @@ class DB:
             "SELECT * FROM force_sub_passes WHERE user_id=?", (user_id,)).fetchone()
 
     def set_force_sub_pass(self, user_id, channels, valid_until):
+        joined = ",".join(str(c) for c in channels)
+        row = self.get_force_sub_pass(user_id)
+        # Assignment sama: passed_at (awal assignment) dipertahankan supaya
+        # rotasi akhirnya tetap mengenai pengguna lama setelah lock_days.
+        passed_at = row["passed_at"] if row and row["channels"] == joined \
+            else int(time.time())
         self._run(
             "INSERT OR REPLACE INTO force_sub_passes VALUES(?,?,?,?)",
-            (user_id, ",".join(str(c) for c in channels),
-             int(time.time()), int(valid_until)))
+            (user_id, joined, passed_at, int(valid_until)))
 
     def clear_force_sub_pass(self, user_id):
         self._run("DELETE FROM force_sub_passes WHERE user_id=?", (user_id,))
@@ -174,11 +203,21 @@ class DB:
             return None
         return self.conn.execute(
             "SELECT l.* FROM links l JOIN link_items i ON i.link_id=l.id "
-            "WHERE i.file_unique_id=? AND l.revoked=0 ORDER BY l.id DESC LIMIT 1",
+            "WHERE i.file_unique_id=? AND l.revoked=0 AND l.bound_user_id IS NULL ""AND (l.expires_at IS NULL OR l.expires_at>strftime('%s','now')) ""AND (l.max_downloads IS NULL OR l.downloads<l.max_downloads) ""ORDER BY l.id DESC LIMIT 1",
             (file_unique_id,)).fetchone()
 
+    def reserve_download(self, link_id) -> bool:
+        """Reservasi kuota atomik: True bila slot berhasil diambil."""
+        return self._run(
+            "UPDATE links SET downloads=downloads+1 WHERE id=? AND revoked=0 "
+            "AND (max_downloads IS NULL OR downloads<max_downloads)",
+            (link_id,)).rowcount > 0
+
+    def release_download(self, link_id):
+        self._run("UPDATE links SET downloads=MAX(downloads-1,0) WHERE id=?",
+                  (link_id,))
+
     def record_download(self, link_id, user_id):
-        self._run("UPDATE links SET downloads=downloads+1 WHERE id=?", (link_id,))
         self._run("INSERT INTO events VALUES(?,?,?)",
                   (link_id, user_id, int(time.time())))
 
@@ -187,10 +226,22 @@ class DB:
             "UPDATE links SET revoked=1 WHERE token_hash=? AND revoked=0",
             (token_hash,)).rowcount > 0
 
+    def revoke_by_id(self, link_id) -> bool:
+        return self._run(
+            "UPDATE links SET revoked=1 WHERE id=? AND revoked=0",
+            (link_id,)).rowcount > 0
+
+    def extend_by_id(self, link_id, seconds: int) -> bool:
+        now = int(time.time())
+        return self._run(
+            "UPDATE links SET expires_at=MAX(COALESCE(expires_at,?),?)+?, "
+            "expiry_reminded=0 WHERE id=? AND revoked=0",
+            (now, now, seconds, link_id)).rowcount > 0
+
     def extend(self, token_hash, seconds: int) -> bool:
         now = int(time.time())
         return self._run(
-            "UPDATE links SET expires_at=MAX(COALESCE(expires_at,?),?)+? "
+            "UPDATE links SET expires_at=MAX(COALESCE(expires_at,?),?)+?, expiry_reminded=0 "
             "WHERE token_hash=? AND revoked=0",
             (now, now, seconds, token_hash)).rowcount > 0
 
@@ -235,14 +286,23 @@ class DB:
                   "premium_until=excluded.premium_until", (user_id, now, until))
         return until
 
-    def record_purchase(self, user_id, link_id, stars, charge_id) -> bool:
+    def record_purchase(self, user_id, link_id, stars, charge_id) -> str:
+        """'new' | 'pending' (sudah tercatat, belum terpenuhi) | 'done'."""
+        import sqlite3 as _sq
         try:
             self._run("INSERT INTO purchases(user_id,link_id,stars,charge_id,at) "
                       "VALUES(?,?,?,?,?)",
                       (user_id, link_id, stars, charge_id, int(time.time())))
-            return True
-        except Exception:
-            return False  # charge_id duplikat = pembayaran sudah diproses
+            return "new"
+        except _sq.IntegrityError:
+            row = self.conn.execute(
+                "SELECT fulfilled FROM purchases WHERE charge_id=?",
+                (charge_id,)).fetchone()
+            return "done" if row and row["fulfilled"] else "pending"
+
+    def mark_fulfilled(self, charge_id):
+        self._run("UPDATE purchases SET fulfilled=1 WHERE charge_id=?",
+                  (charge_id,))
 
     def has_purchased(self, user_id, link_id) -> bool:
         return self.conn.execute(
@@ -259,6 +319,7 @@ class DB:
 
     # katalog (Fase 3) ---------------------------------------------------
     _CATALOG_WHERE = ("revoked=0 AND bound_user_id IS NULL "
+                      "AND (public=1 OR category IS NOT NULL) "
                       "AND (expires_at IS NULL OR expires_at>?)")
 
     def catalog_categories(self):
@@ -284,6 +345,10 @@ class DB:
     def get_link_by_id(self, link_id):
         return self.conn.execute("SELECT * FROM links WHERE id=?",
                                  (link_id,)).fetchone()
+
+    def backup_to(self, dest: str):
+        with self._lock:
+            self.conn.execute("VACUUM INTO ?", (dest,))
 
     # deliveries (persistent auto-delete) -------------------------------
     def schedule_delete(self, chat_id, message_id, delete_at):
