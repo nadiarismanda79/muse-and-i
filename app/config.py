@@ -5,6 +5,17 @@ import os
 from dataclasses import dataclass, field
 
 
+def _bool(raw: str, default: bool) -> bool:
+    if raw is None or raw == "":
+        return default
+    return raw.lower() in ("1", "true", "yes", "on")
+
+
+def _urls(raw: str) -> list[str]:
+    return [u.strip() for u in (raw or "").replace(";", ",").split(",")
+            if u.strip().startswith(("http://", "https://"))]
+
+
 def _ids(raw: str) -> list[int]:
     out = []
     for part in (raw or "").replace(";", ",").split(","):
@@ -28,7 +39,13 @@ class Config:
     auto_delete_seconds: int = 0  # 0 = keep delivered files
     start_message: str = "Halo {first_name}! Kirim /help untuk melihat menu."
     force_sub_message: str = "Join channel berikut dulu, lalu buka lagi link-nya."
-    protect_content: bool = False
+    protect_content: bool = True  # default ON: no forward/save
+    video_link_ttl: int | None = None  # None = video links never expire
+    video_auto_delete_seconds: int = 0  # 0 = delivered videos are kept
+    ads_enabled: bool = False
+    ads_count: int = 2
+    ads_links: list[str] = field(default_factory=list)
+    ads_button_text: str = "📣 Sponsor — kunjungi di sini"
 
     @property
     def admin_ids(self) -> set[int]:
@@ -46,6 +63,7 @@ class Config:
                 + "\nSalin .env.example menjadi .env lalu isi nilainya."
             )
         ttl_raw = os.getenv("DEFAULT_LINK_TTL", "7d")
+        video_ttl_raw = os.getenv("VIDEO_LINK_TTL", "never")
         return cls(
             api_id=int(os.environ["API_ID"]),
             api_hash=os.environ["API_HASH"],
@@ -59,5 +77,11 @@ class Config:
             auto_delete_seconds=int(os.getenv("AUTO_DELETE_SECONDS", "0")),
             start_message=os.getenv("START_MESSAGE", cls.start_message).replace("\\n", "\n"),
             force_sub_message=os.getenv("FORCE_SUB_MESSAGE", cls.force_sub_message).replace("\\n", "\n"),
-            protect_content=os.getenv("PROTECT_CONTENT", "false").lower() in ("1", "true", "yes"),
+            protect_content=_bool(os.getenv("PROTECT_CONTENT"), True),
+            video_link_ttl=parse_duration(video_ttl_raw),
+            video_auto_delete_seconds=int(os.getenv("VIDEO_AUTO_DELETE_SECONDS", "0")),
+            ads_enabled=_bool(os.getenv("ADS_ENABLED"), False),
+            ads_count=max(0, min(10, int(os.getenv("ADS_COUNT", "2")))),
+            ads_links=_urls(os.getenv("ADS_LINKS", "")),
+            ads_button_text=os.getenv("ADS_BUTTON_TEXT", cls.ads_button_text),
         )
