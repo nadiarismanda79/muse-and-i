@@ -47,7 +47,7 @@ Bot sejenis (seperti teledrop-bot) hanya bisa membuat link yang kedaluwarsa.
 | 📊 **Statistik per-link** | ❌ | ✅ tahu persis berapa unduhan & berapa orang unik |
 | ⏳ **Perpanjang masa aktif** | ❌ | ✅ `/extend` — link populer tidak perlu dibuat ulang |
 | 🔍 **Cari file tersimpan** | ❌ | ✅ `/search` — temukan file lama dalam sekejap |
-| 👥 **Force-subscribe** | 1 channel | ✅ **banyak channel sekaligus** — channel-mu tumbuh otomatis |
+| 👥 **Force-subscribe** | 1 channel | ✅ **rotasi otomatis** dari pool 10–20 channel, 2 aktif bergilir tiap 3 hari, 3 mode cek ulang (strict/balanced/loose) |
 | 📦 **Batch** | ✅ | ✅ sampai **501 post dalam satu link** |
 | 🛡️ **Keamanan token** | tersimpan apa adanya | ✅ hanya hash SHA-256 — database bocor pun link tetap aman |
 | 🚫 **Ban + anti-spam** | ❌ | ✅ `/ban` dan rate-limit per user |
@@ -56,6 +56,11 @@ Bot sejenis (seperti teledrop-bot) hanya bisa membuat link yang kedaluwarsa.
 | 🔒 **Protect content** | ❌ | ✅ file tidak bisa di-forward/disimpan penerima |
 | 🗄️ **Database** | MongoDB eksternal | ✅ **SQLite bawaan** — nol layanan tambahan, nol biaya |
 | 📣 **Broadcast** | ✅ | ✅ + laporan hasil & pembersihan user terblokir |
+| 🏷️ **Alias link cantik** | ❌ | ✅ `--alias ebook-bisnis` |
+| 📷 **QR code otomatis** | ❌ | ✅ setiap link baru |
+| 🔔 **Notifikasi unduhan realtime** | ❌ | ✅ owner tahu saat file diambil |
+| ⏰ **Pengingat kedaluwarsa** | ❌ | ✅ sebelum link hangus |
+| 🛠️ **Menu admin tombol inline** | ❌ | ✅ `/menu` |
 
 ### 🎯 Untuk siapa?
 
@@ -179,7 +184,7 @@ Similar bots (like teledrop-bot) can only make expiring links.
 | 📊 **Per-link statistics** | ❌ | ✅ know exactly how many downloads & unique users |
 | ⏳ **Extend lifetime** | ❌ | ✅ `/extend` — popular links never need recreating |
 | 🔍 **Search stored files** | ❌ | ✅ `/search` — find old files in a blink |
-| 👥 **Force-subscribe** | 1 channel | ✅ **many channels at once** — grow your channels on autopilot |
+| 👥 **Force-subscribe** | 1 channel | ✅ **automatic rotation** from a 10–20 channel pool, 2 active rotating every 3 days, 3 recheck modes (strict/balanced/loose) |
 | 📦 **Batch links** | ✅ | ✅ up to **501 posts in a single link** |
 | 🛡️ **Token security** | stored as-is | ✅ SHA-256 hashes only — a leaked database leaks no links |
 | 🚫 **Ban + anti-spam** | ❌ | ✅ `/ban` and per-user rate limiting |
@@ -188,6 +193,11 @@ Similar bots (like teledrop-bot) can only make expiring links.
 | 🔒 **Protect content** | ❌ | ✅ recipients can't forward or save the file |
 | 🗄️ **Database** | external MongoDB | ✅ **built-in SQLite** — zero extra services, zero cost |
 | 📣 **Broadcast** | ✅ | ✅ + result report & blocked-user cleanup |
+| 🏷️ **Pretty link aliases** | ❌ | ✅ `--alias ebook-business` |
+| 📷 **Automatic QR codes** | ❌ | ✅ for every new link |
+| 🔔 **Realtime download notifications** | ❌ | ✅ the owner knows the moment a file is taken |
+| ⏰ **Expiry reminders** | ❌ | ✅ before a link dies |
+| 🛠️ **Inline admin menu** | ❌ | ✅ `/menu` |
 
 ### 🎯 Who is it for?
 
