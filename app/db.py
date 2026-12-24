@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS deliveries(
   PRIMARY KEY(chat_id, message_id));
 CREATE TABLE IF NOT EXISTS events(
   link_id INTEGER NOT NULL, user_id INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS force_sub_passes(
+  user_id INTEGER PRIMARY KEY, channels TEXT NOT NULL,
+  passed_at INTEGER NOT NULL, valid_until INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_items_unique ON link_items(file_unique_id);
 CREATE INDEX IF NOT EXISTS idx_deliveries_due ON deliveries(delete_at);
 """
@@ -43,6 +46,15 @@ class DB:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
+        # Migrasi ringan untuk database lama (kolom baru Fase 1).
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(links)")}
+        if "alias" not in cols:
+            self.conn.execute("ALTER TABLE links ADD COLUMN alias TEXT")
+        if "expiry_reminded" not in cols:
+            self.conn.execute(
+                "ALTER TABLE links ADD COLUMN expiry_reminded INTEGER NOT NULL DEFAULT 0")
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_links_alias ON links(alias)")
         self.conn.commit()
 
     def _run(self, sql, params=()):
@@ -82,12 +94,13 @@ class DB:
 
     # links -------------------------------------------------------------
     def create_link(self, token_hash, created_by, items, expires_at=None,
-                    max_downloads=None, password_hash=None, label=None) -> int:
+                    max_downloads=None, password_hash=None, label=None,
+                    alias=None) -> int:
         cur = self._run(
             "INSERT INTO links(token_hash,created_by,created_at,expires_at,"
-            "max_downloads,password_hash,label) VALUES(?,?,?,?,?,?,?)",
+            "max_downloads,password_hash,label,alias) VALUES(?,?,?,?,?,?,?,?)",
             (token_hash, created_by, int(time.time()), expires_at,
-             max_downloads, password_hash, label))
+             max_downloads, password_hash, label, alias))
         link_id = cur.lastrowid
         with self._lock:
             self.conn.executemany(
@@ -99,6 +112,39 @@ class DB:
     def get_link(self, token_hash):
         return self.conn.execute(
             "SELECT * FROM links WHERE token_hash=?", (token_hash,)).fetchone()
+
+    def get_link_by_alias(self, alias):
+        if not alias:
+            return None
+        return self.conn.execute(
+            "SELECT * FROM links WHERE alias=? COLLATE NOCASE", (alias,)).fetchone()
+
+    def alias_taken(self, alias) -> bool:
+        return self.get_link_by_alias(alias) is not None
+
+    def expiring_links(self, within_seconds, now=None):
+        now = now or int(time.time())
+        return self.conn.execute(
+            "SELECT * FROM links WHERE revoked=0 AND expiry_reminded=0 "
+            "AND expires_at IS NOT NULL AND expires_at>? AND expires_at<=?",
+            (now, now + within_seconds)).fetchall()
+
+    def mark_expiry_reminded(self, link_id):
+        self._run("UPDATE links SET expiry_reminded=1 WHERE id=?", (link_id,))
+
+    # force-subscribe passes (mode balanced/loose) ----------------------
+    def get_force_sub_pass(self, user_id):
+        return self.conn.execute(
+            "SELECT * FROM force_sub_passes WHERE user_id=?", (user_id,)).fetchone()
+
+    def set_force_sub_pass(self, user_id, channels, valid_until):
+        self._run(
+            "INSERT OR REPLACE INTO force_sub_passes VALUES(?,?,?,?)",
+            (user_id, ",".join(str(c) for c in channels),
+             int(time.time()), int(valid_until)))
+
+    def clear_force_sub_pass(self, user_id):
+        self._run("DELETE FROM force_sub_passes WHERE user_id=?", (user_id,))
 
     def link_items(self, link_id) -> list[sqlite3.Row]:
         return self.conn.execute(
