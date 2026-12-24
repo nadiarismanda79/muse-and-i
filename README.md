@@ -64,6 +64,9 @@ Bot sejenis (seperti teledrop-bot) hanya bisa membuat link yang kedaluwarsa.
 | ⭐ **Jual file via Telegram Stars** | ❌ | ✅ `--price 50` — bayar di bot, file terkirim otomatis |
 | 👑 **Tier Premium** | ❌ | ✅ `/premium` — bebas join channel & sponsor |
 | 🔒 **Link pribadi per pembeli** | ❌ | ✅ terikat akun pembeli, tidak bisa dibagi |
+| 📚 **Katalog kategori & tag** | ❌ | ✅ `/catalog` + daftar terlaris |
+| 🔎 **Inline search** | ❌ | ✅ `@bot kata_kunci` di chat mana pun |
+| 💾 **Backup & ekspor CSV** | ❌ | ✅ `/backup`, `/export` |
 
 ### 🎯 Untuk siapa?
 
@@ -204,6 +207,9 @@ Similar bots (like teledrop-bot) can only make expiring links.
 | ⭐ **Sell files via Telegram Stars** | ❌ | ✅ `--price 50` — pay in-bot, file delivered automatically |
 | 👑 **Premium tier** | ❌ | ✅ `/premium` — no channel joins, no sponsor buttons |
 | 🔒 **Per-buyer private links** | ❌ | ✅ bound to the buyer's account, cannot be shared |
+| 📚 **Category & tag catalog** | ❌ | ✅ `/catalog` + best-sellers list |
+| 🔎 **Inline search** | ❌ | ✅ `@bot keyword` in any chat |
+| 💾 **Backup & CSV export** | ❌ | ✅ `/backup`, `/export` |
 
 ### 🎯 Who is it for?
 
