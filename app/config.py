@@ -23,7 +23,8 @@ KNOWN_ENV_VARS = {
     "PROTECT_CONTENT", "VIDEO_LINK_TTL", "VIDEO_AUTO_DELETE_SECONDS",
     "ADS_ENABLED", "ADS_COUNT", "ADS_LINKS", "ADS_BUTTON_TEXT",
     "NOTIFY_DOWNLOADS", "EXPIRY_REMINDER_HOURS", "QR_ENABLED",
-    "PREMIUM_PRICE_STARS", "PREMIUM_DAYS", "PREMIUM_INCLUDES_PAID_LINKS",
+    "PREMIUM_PRICE_STARS", "PREMIUM_DAYS", "PREMIUM_PLANS",
+    "PREMIUM_INCLUDES_PAID_LINKS",
     "DATABASE_PATH", "EVENTS_RETENTION_DAYS", "START_MESSAGE",
     "FORCE_SUB_MESSAGE",
 }
@@ -127,6 +128,38 @@ def _invite_links(name: str, raw: str) -> dict[int, str]:
     return out
 
 
+def _premium_plans(name: str, raw: str) -> list[tuple[int, int]]:
+    """Format: 7:35,15:65,30:100 -> [(7, 35), (15, 65), (30, 100)]"""
+    seen_days: set[int] = set()
+    plans: list[tuple[int, int]] = []
+    for part in (raw or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            _fail(name, f"format salah {part!r} (contoh: 7:35,15:65,30:100)")
+        days_raw, stars_raw = part.split(":", 1)
+        try:
+            days = int(days_raw.strip())
+            stars = int(stars_raw.strip())
+        except ValueError:
+            _fail(name, f"hari/harga harus angka pada {part!r} "
+                        "(contoh: 7:35,15:65,30:100)")
+        if not 1 <= days <= 3650:
+            _fail(name, f"durasi hari harus antara 1 dan 3650, bukan {days}")
+        if not 1 <= stars <= 1_000_000:
+            _fail(name, f"harga Stars harus antara 1 dan 1000000, "
+                        f"bukan {stars}")
+        if days in seen_days:
+            _fail(name, f"durasi {days} hari ditulis dua kali")
+        seen_days.add(days)
+        plans.append((days, stars))
+    if not plans:
+        _fail(name, "minimal harus ada 1 paket (contoh: 7:35,15:65,30:100)")
+    plans.sort(key=lambda p: p[0])
+    return plans
+
+
 @dataclass
 class Config:
     api_id: int
@@ -139,8 +172,22 @@ class Config:
     database_path: str = "data/bot.db"
     default_link_ttl: int | None = 7 * 86400
     auto_delete_seconds: int = 0  # 0 = keep delivered files
-    start_message: str = "Halo {first_name}!\nKirim /help untuk melihat menu."
-    force_sub_message: str = "Join channel berikut dulu, lalu buka lagi link-nya."
+    start_message: str = (
+        "Halo **{first_name}**! 👋\n\n"
+        "Selamat datang! Di sini kamu bisa akses koleksi file & konten eksklusif "
+        "dengan cepat dan aman.\n\n"
+        "📚 Mau lihat-lihat koleksi? Tap **Buka Katalog** di bawah atau ketik `/catalog`.\n"
+        "⭐ **Capek disuruh join channel & lewatin sponsor?** Upgrade ke `/premium` "
+        "— tersedia paket fleksibel **7, 15, atau 30 hari** via Telegram Stars: "
+        "bebas syarat join channel & bebas sponsor!"
+    )
+    force_sub_message: str = (
+        "**Selangkah lagi kontenmu langsung kebuka! ✨**\n\n"
+        "Yuk join dulu channel di bawah ini, lalu tap tombol **🔄 Saya Sudah Join** "
+        "biar bot langsung kirim kontennya.\n\n"
+        "💡 *Mau langsung buka tanpa syarat join channel & bebas sponsor? "
+        "Ketik `/premium` — tersedia paket 7, 15, dan 30 hari.*"
+    )
     protect_content: bool = True  # default ON: no forward/save
     video_link_ttl: int | None = None  # None = video links never expire
     video_auto_delete_seconds: int = 0  # 0 = delivered videos are kept
@@ -165,7 +212,14 @@ class Config:
     # Toko (Telegram Stars)
     premium_price_stars: int = 100
     premium_days: int = 30
+    premium_plans: list[tuple[int, int]] = field(default_factory=list)
     premium_includes_paid_links: bool = True
+
+    @property
+    def effective_premium_plans(self) -> list[tuple[int, int]]:
+        if self.premium_plans:
+            return list(self.premium_plans)
+        return [(self.premium_days, self.premium_price_stars)]
 
     @property
     def admin_ids(self) -> set[int]:
@@ -338,6 +392,18 @@ class Config:
         ads_button_text = _display(
             "ADS_BUTTON_TEXT", cls.ads_button_text, 100)
 
+        premium_price_stars = _int(
+            "PREMIUM_PRICE_STARS", "100", 1, 1_000_000)
+        premium_days = _int("PREMIUM_DAYS", "30", 1, 3650)
+        raw_plans = os.getenv("PREMIUM_PLANS")
+        if raw_plans is not None:
+            premium_plans = (_premium_plans("PREMIUM_PLANS", raw_plans)
+                             if raw_plans.strip() else [])
+        elif (premium_days, premium_price_stars) == (30, 100):
+            premium_plans = [(7, 35), (15, 65), (30, 100)]
+        else:
+            premium_plans = []
+
         return cls(
             api_id=_int("API_ID", "0", 1, 2**63 - 1),
             api_hash=os.environ["API_HASH"].strip(),
@@ -377,9 +443,9 @@ class Config:
             qr_enabled=_bool("QR_ENABLED", os.getenv("QR_ENABLED"), True),
             events_retention_days=_int(
                 "EVENTS_RETENTION_DAYS", "365", 0, 3650),
-            premium_price_stars=_int(
-                "PREMIUM_PRICE_STARS", "100", 1, 1_000_000),
-            premium_days=_int("PREMIUM_DAYS", "30", 1, 3650),
+            premium_price_stars=premium_price_stars,
+            premium_days=premium_days,
+            premium_plans=premium_plans,
             premium_includes_paid_links=_bool(
                 "PREMIUM_INCLUDES_PAID_LINKS",
                 os.getenv("PREMIUM_INCLUDES_PAID_LINKS"), True),

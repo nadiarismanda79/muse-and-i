@@ -149,7 +149,9 @@ async def force_sub_ok(ctx, user_id: int) -> list[int]:
     return []
 
 
-async def force_sub_prompt(ctx, msg, missing: list[int]):
+async def force_sub_markup(ctx, missing: list[int],
+                           retry_link_id: int | None = None
+                           ) -> InlineKeyboardMarkup | None:
     buttons = []
     for ch in missing:
         url = ctx.cfg.force_sub_invite_links.get(ch)
@@ -170,6 +172,18 @@ async def force_sub_prompt(ctx, msg, missing: list[int]):
                 "tidak ada di FORCE_SUB_INVITE_LINKS; pengguna tidak "
                 "bisa join. Isi invite link-nya di .env.",
                 key=f"fsub-invite:{ch}")
-    await msg.reply(
-        ctx.cfg.force_sub_message,
-        reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
+    if retry_link_id is not None:
+        buttons.append([InlineKeyboardButton(
+            "🔄 Saya Sudah Join",
+            callback_data=f"fsub_retry:{retry_link_id}")])
+        buttons.append([InlineKeyboardButton(
+            "⭐ Bebas Join (Premium)",
+            callback_data="buy_premium")])
+    return InlineKeyboardMarkup(buttons) if buttons else None
+
+
+async def force_sub_prompt(ctx, msg, missing: list[int],
+                           retry_link_id: int | None = None):
+    markup = await force_sub_markup(
+        ctx, missing, retry_link_id=retry_link_id)
+    await msg.reply(ctx.cfg.force_sub_message, reply_markup=markup)

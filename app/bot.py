@@ -20,9 +20,10 @@ from .handlers import admin as admin_handlers
 from .handlers import catalog as catalog_handlers
 from .handlers import links as links_handlers
 from .handlers import user as user_handlers
-from .parsing import (ADMIN_COMMANDS, ALL_COMMANDS, HELP_TEXT, access_buttons,
-                      is_video, md_escape, media_info, parse_options,
-                      split_command_args)
+from .parsing import (ADMIN_COMMANDS, ADMIN_HELP_TEXT, ALL_COMMANDS,
+                      HELP_TEXT, USER_HELP_TEXT, access_buttons,
+                      help_text_for, is_video, md_escape, media_info,
+                      parse_options, split_command_args)
 from .services import delivery, payments
 from .services.forcesub import force_sub_ok
 from .workers import broadcast as broadcast_worker_module
@@ -30,7 +31,8 @@ from .workers import maintenance
 
 __all__ = ["build_client", "parse_options", "split_command_args", "md_escape",
            "is_video", "access_buttons", "media_info", "ALL_COMMANDS",
-           "ADMIN_COMMANDS", "HELP_TEXT"]
+           "ADMIN_COMMANDS", "HELP_TEXT", "USER_HELP_TEXT",
+           "ADMIN_HELP_TEXT", "help_text_for"]
 
 
 def build_client(cfg: Config, client_factory=None, db: DB | None = None,

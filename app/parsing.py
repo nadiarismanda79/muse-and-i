@@ -193,12 +193,54 @@ def media_info(msg: Message) -> tuple[str | None, str | None]:
     return unique, caption
 
 
+USER_HELP_TEXT = """✨ **Panduan Singkat**
+
+Nggak perlu ribet — semua file & konten di sini tinggal tap langsung beres:
+
+• **Buka Konten** — klik link yang dibagikan, ikuti verifikasi singkat (kalau belum join channel, tinggal join lalu tap **🔄 Saya Sudah Join**).
+• `/catalog` (atau `/katalog`) — jelajahi koleksi berdasarkan kategori & yang paling populer.
+• **Cari Cepat (Inline)** — ketik `@bot kata_kunci` di chat mana pun untuk cari file instan.
+• `/premium` — upgrade via Telegram Stars (**tersedia paket 7, 15, & 30 hari**): bebas syarat join channel, bebas tombol sponsor{paid_perk}.
+• `/cancel` — batalkan permintaan password yang sedang aktif.
+• `/ping` — cek kecepatan & status koneksi bot.
+
+💡 *Tip: Mau akses serba instan tanpa jeda? Ketik `/premium` dan pilih durasi yang paling pas buat kamu.*"""
+
+
+ADMIN_HELP_TEXT = """📖 **Bantuan Admin**
+
+**Umum**
+/start — mulai / ambil file dari link
+/help — panduan ini
+/ping — cek status & koneksi bot
+/premium — pilih paket Premium (Telegram Stars)
+/catalog — jelajahi katalog per kategori (juga /katalog)
+Inline: ketik `@bot kata_kunci` di chat mana pun untuk mencari katalog
+/cancel — batalkan prompt password yang sedang aktif
+
+**Admin**
+Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
+/menu — menu admin (tombol)
+/genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force`
+  • `--public` wajib agar tampil di katalog; `--category/--tags` hanya metadata
+  • `--price` menjual via Stars; `--max` = kuota unduh per pembeli
+  • `--password` minimal 6 karakter dan tidak boleh berbentuk perintah bot; 20 tebakan salah/10 menit mengunci link 30 menit
+  • admin non-owner hanya mengelola link buatannya sendiri
+/links — 10 link terakhir + statistik unduh (milik sendiri)
+/revoke — `/revoke <token|alias|#id>` (link berbayar: akses pembeli ikut tercabut)
+/publish · /unpublish — tampilkan / tarik link dari katalog
+/extend — `/extend <token|alias|#id> 7d` (link permanen tidak diubah)
+/search — cari dari label/alias/kategori/tag/caption (milik sendiri)
+/stats — statistik link milikmu
+/ban · /unban — `/ban <user_id>` (hanya user biasa, dan hanya mencabut ban buatanmu sendiri)"""
+
+
 HELP_TEXT = """📖 **Bantuan**
 
 **Umum**
 /start — mulai / ambil file dari link
 /help — panduan ini
-/ping — cek bot aktif
+/ping — cek status & koneksi bot
 /premium — beli/perpanjang Premium (Telegram Stars)
 /catalog — jelajahi katalog per kategori (juga /katalog)
 Inline: ketik `@bot kata_kunci` di chat mana pun untuk mencari katalog
@@ -228,3 +270,15 @@ Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
 /backup — salinan database + checksum SHA-256
 /export — ekspor katalog publik ke CSV
 /refund — `/refund <charge_id>` kembalikan Stars + cabut entitlement"""
+
+
+def help_text_for(ctx, user_id: int, bot_username: str) -> str:
+    mention = "@" + bot_username
+    if user_id == ctx.cfg.owner_id:
+        return HELP_TEXT.replace("@bot", mention)
+    if ctx.is_admin(user_id):
+        return ADMIN_HELP_TEXT.replace("@bot", mention)
+    paid_perk = (", sekaligus akses semua konten berbayar"
+                 if ctx.cfg.premium_includes_paid_links else "")
+    return USER_HELP_TEXT.replace("@bot", mention).format(
+        paid_perk=paid_perk)

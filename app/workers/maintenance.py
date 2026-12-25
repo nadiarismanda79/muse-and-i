@@ -169,6 +169,10 @@ async def process_cleanup_once(ctx) -> None:
             ctx.pending_delivery_at.pop(k, None)
             ctx.pending_delivery.discard(k)
             ctx.pending_delivery_basis.pop(k, None)
+        stale_fsub = [k for k, (_b, _s, exp) in ctx.pending_fsub.items()
+                      if exp < ctx.now()]
+        for k in stale_fsub:
+            ctx.pending_fsub.pop(k, None)
         ctx.db.prune_retention(now=int(ctx.now()))
         for orphan in pathlib.Path(ctx.workdir).glob("backup-*.db"):
             try:

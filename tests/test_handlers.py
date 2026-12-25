@@ -332,6 +332,181 @@ if HAS_PYROGRAM:
             self.assertEqual(msg.replies, [])
             self.assertEqual(len(db.pending_passwords(3)), 1)
 
+        async def test_fsub_refresh_gradual_join_and_ads_panel(self):
+            clock = [1_700_000_000.0]
+            app, db, _ = make_app(
+                clock=lambda: clock[0],
+                force_sub_fixed=[-10010, -10011],
+                ads_enabled=True, ads_count=2,
+                ads_links=["https://sponsor.example.com"])
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u1", "f1")])
+            user = FakeUser(3)
+            app.joined[3] = set()
+            msg = FakeMessage(user)
+            await app._open_link(msg, db.get_link_by_id(lid), user)
+            self.assertEqual(len(msg.replies), 1)
+            prompt_kb = msg.replies[0][1]["reply_markup"].inline_keyboard
+            callbacks = [b.callback_data for row in prompt_kb for b in row
+                         if b.callback_data]
+            self.assertIn(f"fsub_retry:{lid}", callbacks)
+            self.assertIn("buy_premium", callbacks)
+
+            # Join 1 dari 2 channel -> masih kurang, tombol ter-update.
+            app.joined[3] = {-10010}
+            fsub_msg = FakeMessage(user)
+            q1 = FakeQuery(user, f"fsub_retry:{lid}", message=fsub_msg)
+            await app._handlers["fsub_retry_button"](app, q1)
+            self.assertFalse(fsub_msg.deleted)
+            self.assertTrue(q1.answers[-1][1].get("show_alert"))
+            self.assertEqual(len(fsub_msg.markup_edits), 1)
+            rem_join = [b.text for row in fsub_msg.markup_edits[0].inline_keyboard
+                        for b in row if b.url]
+            self.assertEqual(len(rem_join), 1)
+
+            # Join channel ke-2 -> pesan lama dihapus & panel sponsor muncul.
+            app.joined[3] = {-10010, -10011}
+            q2 = FakeQuery(user, f"fsub_retry:{lid}", message=fsub_msg)
+            await app._handlers["fsub_retry_button"](app, q2)
+            self.assertTrue(fsub_msg.deleted)
+            self.assertEqual(len(fsub_msg.replies), 1)
+            panel_kb = fsub_msg.replies[0][1]["reply_markup"].inline_keyboard
+            panel_cbs = [b.callback_data for row in panel_kb for b in row
+                         if b.callback_data]
+            self.assertIn(f"deliver:{lid}", panel_cbs)
+
+        async def test_fsub_refresh_anti_idor_expiry_and_ratelimit(self):
+            clock = [1_700_000_000.0]
+            app, db, _ = make_app(
+                clock=lambda: clock[0], force_sub_fixed=[-10010])
+            secret = db.create_link(
+                hash_token(new_token()), 1, [(10, "u1", "f1")])
+            user = FakeUser(3)
+            # Tanpa sesi pending_fsub -> ditolak (anti-IDOR).
+            q_idor = FakeQuery(user, f"fsub_retry:{secret}")
+            await app._handlers["fsub_retry_button"](app, q_idor)
+            self.assertEqual(app.copies, [])
+            self.assertTrue(q_idor.answers[-1][1].get("show_alert"))
+
+            # Sesi ada lalu kedaluwarsa -> ditolak.
+            app.joined[3] = set()
+            await app._open_link(
+                FakeMessage(user), db.get_link_by_id(secret), user)
+            clock[0] += 1805
+            q_exp = FakeQuery(user, f"fsub_retry:{secret}")
+            await app._handlers["fsub_retry_button"](app, q_exp)
+            self.assertEqual(app.copies, [])
+            self.assertTrue(q_exp.answers[-1][1].get("show_alert"))
+
+            # Rate-limit anti-spam klik refresh.
+            await app._open_link(
+                FakeMessage(user), db.get_link_by_id(secret), user)
+            for _ in range(3):
+                await app._handlers["fsub_retry_button"](
+                    app, FakeQuery(user, f"fsub_retry:{secret}"))
+            q_lim = FakeQuery(user, f"fsub_retry:{secret}")
+            await app._handlers["fsub_retry_button"](app, q_lim)
+            self.assertIn("Tunggu sebentar", q_lim.answers[-1][0][0])
+
+        async def test_help_role_separation(self):
+            app, _db, _ = make_app()
+            # User umum (id=3)
+            m_user = FakeMessage(FakeUser(3), command=["help"])
+            await app._handlers["help_cmd"](app, m_user)
+            txt_user = m_user.replies[0][0]
+            self.assertNotIn("/genlink", txt_user)
+            self.assertNotIn("/batch", txt_user)
+            self.assertNotIn("/backup", txt_user)
+            self.assertIn("/premium", txt_user)
+
+            # Admin non-owner (id=2)
+            m_admin = FakeMessage(FakeUser(2), command=["help"])
+            await app._handlers["help_cmd"](app, m_admin)
+            txt_admin = m_admin.replies[0][0]
+            self.assertIn("/genlink", txt_admin)
+            self.assertNotIn("/batch", txt_admin)
+            self.assertNotIn("/backup", txt_admin)
+
+            # Owner (id=1)
+            m_owner = FakeMessage(FakeUser(1), command=["help"])
+            await app._handlers["help_cmd"](app, m_owner)
+            txt_owner = m_owner.replies[0][0]
+            self.assertIn("/batch", txt_owner)
+            self.assertIn("/backup", txt_owner)
+
+        async def test_ping_details_by_role(self):
+            app, _db, _ = make_app()
+            m_user = FakeMessage(FakeUser(3), command=["ping"])
+            await app._handlers["ping"](app, m_user)
+            # Edit tersimpan pada FakeMessage balasan pertama.
+            # Cek via mock reply yang menangkap objek balasan.
+            sent = []
+            orig_reply = m_user.reply
+
+            async def track_reply(text, **kw):
+                res = await orig_reply(text, **kw)
+                sent.append(res)
+                return res
+
+            m_user.reply = track_reply
+            await app._handlers["ping"](app, m_user)
+            user_ping = sent[-1].edits[-1]
+            self.assertIn("Respon Telegram", user_ping)
+            self.assertIn("Uptime server", user_ping)
+            self.assertIn("Status akun", user_ping)
+            self.assertNotIn("Heartbeat", user_ping)
+
+            m_owner = FakeMessage(FakeUser(1), command=["ping"])
+            sent_o = []
+            orig_o = m_owner.reply
+
+            async def track_o(text, **kw):
+                res = await orig_o(text, **kw)
+                sent_o.append(res)
+                return res
+
+            m_owner.reply = track_o
+            await app._handlers["ping"](app, m_owner)
+            self.assertIn("Heartbeat", sent_o[-1].edits[-1])
+
+        async def test_premium_multi_tier_plans_and_checkout(self):
+            app, db, _ = make_app(
+                premium_plans=[(7, 35), (15, 65), (30, 100)])
+            user = FakeUser(3)
+            msg = FakeMessage(user, command=["premium"])
+            await app._handlers["premium_cmd"](app, msg)
+            self.assertEqual(app.invoices, [])
+            kb = msg.replies[0][1]["reply_markup"].inline_keyboard
+            cbs = [b.callback_data for row in kb for b in row]
+            self.assertEqual(
+                cbs, ["buy_premium:7", "buy_premium:15", "buy_premium:30"])
+
+            # Klik paket 7 hari -> invoice premium:35:7.
+            await app._handlers["buy_premium_button"](
+                app, FakeQuery(user, "buy_premium:7"))
+            payload = app.invoices[-1][1]["payload"]
+            self.assertEqual(payload, "premium:35:7")
+
+            # pre_checkout menerima (7, 35) dan menolak harga manipulasi (7, 1).
+            q_ok = types.SimpleNamespace(
+                id="p-ok", payload="premium:35:7",
+                from_user=user, total_amount=35, currency="XTR")
+            await app._handlers["pre_checkout"](app, q_ok)
+            self.assertTrue(app.pre_checkout_answers[-1][1])
+
+            q_bad = types.SimpleNamespace(
+                id="p-bad", payload="premium:1:7",
+                from_user=user, total_amount=1, currency="XTR")
+            await app._handlers["pre_checkout"](app, q_bad)
+            self.assertFalse(app.pre_checkout_answers[-1][1])
+
+            # Pembayaran valid -> aktif 7 hari.
+            await app._handlers["paid"](
+                app, payment_msg(user, "premium:35:7", 35, "tier-7"))
+            until = db.premium_until(3)
+            self.assertGreater(until, int(time.time()) + 6 * 86400)
+            self.assertLess(until, int(time.time()) + 8 * 86400)
+
 
 
 if __name__ == "__main__":

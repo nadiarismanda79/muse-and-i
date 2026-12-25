@@ -40,12 +40,18 @@ async def send_link_invoice(ctx, msg, link) -> None:
                             time.localtime(link["expires_at"]))
             + f" ({format_duration(link['expires_at'] - int(ctx.now()))} "
               "lagi).")
+    plans = ctx.cfg.effective_premium_plans
+    if len(plans) > 1:
+        min_price = min(price for _days, price in plans)
+        premium_note = f" Atau ketik /premium mulai {min_price} Stars."
+    else:
+        p_days, p_price = plans[0]
+        premium_note = (
+            f" Atau ketik /premium: {p_days} hari {p_price} Stars.")
     description = (
         f"Akses file ini seharga {link['price_stars']} Telegram Stars. "
         "Setelah membayar kamu menerima link pribadi yang hanya bekerja "
-        "untuk akunmu. " + " ".join(notes)
-        + f" Atau ketik /premium: {ctx.cfg.premium_days} hari "
-          f"{ctx.cfg.premium_price_stars} Stars.")
+        "untuk akunmu. " + " ".join(notes) + premium_note)
     await ctx.app.send_invoice(
         msg.chat.id, title=f"⭐ {name}"[:32],
         description=description[:255], currency="XTR",
@@ -53,19 +59,64 @@ async def send_link_invoice(ctx, msg, link) -> None:
         payload=f"link:{link['id']}:{link['price_stars']}")
 
 
-async def send_premium_invoice(ctx, chat_id: int) -> None:
+async def send_premium_invoice(ctx, chat_id: int, days: int | None = None,
+                               price: int | None = None) -> None:
+    days = ctx.cfg.premium_days if days is None else int(days)
+    price = ctx.cfg.premium_price_stars if price is None else int(price)
     await ctx.app.send_invoice(
-        chat_id, title="⭐ Premium muse-and-i",
-        description=(f"Premium {ctx.cfg.premium_days} hari: bebas join "
+        chat_id, title=f"⭐ Premium {days} Hari",
+        description=(f"Premium {days} hari: bebas join "
                      "channel, bebas tombol sponsor"
                      + (", dan semua link berbayar termasuk."
                         if ctx.cfg.premium_includes_paid_links else ".")),
         currency="XTR",
-        prices=[LabeledPrice("Premium", ctx.cfg.premium_price_stars)],
+        prices=[LabeledPrice(f"Premium {days} Hari", price)],
         # Durasi ikut payload: yang dijanjikan invoice itulah yang
-        # diterima pembeli, walau PREMIUM_DAYS diubah sebelum bayar.
-        payload=(f"premium:{ctx.cfg.premium_price_stars}"
-                 f":{ctx.cfg.premium_days}"))
+        # diterima pembeli, walau PREMIUM_DAYS/PREMIUM_PLANS diubah.
+        payload=f"premium:{price}:{days}")
+
+
+async def show_premium_plans(ctx, msg, user_id: int) -> None:
+    plans = ctx.cfg.effective_premium_plans
+    if len(plans) == 1:
+        days, price = plans[0]
+        if ctx.db.is_premium(user_id, now=int(ctx.now())):
+            until = ctx.db.premium_until(user_id)
+            await msg.reply(
+                f"⭐ Kamu Premium sampai "
+                f"{time.strftime('%d %b %Y', time.localtime(until))}. "
+                "Beli lagi untuk memperpanjang:")
+        await send_premium_invoice(
+            ctx, msg.chat.id, days=days, price=price)
+        return
+    header = ""
+    if ctx.db.is_premium(user_id, now=int(ctx.now())):
+        until = ctx.db.premium_until(user_id)
+        header = (
+            f"⭐ *Statusmu saat ini: Premium aktif sampai "
+            f"{time.strftime('%d %b %Y', time.localtime(until))}* "
+            "(pembelian baru otomatis memperpanjang durasi).\n\n")
+    perks = [
+        "✅ Langsung buka konten — bebas syarat join channel",
+        "✅ Tanpa tombol sponsor yang mengganggu",
+    ]
+    if ctx.cfg.premium_includes_paid_links:
+        perks.append("✅ Otomatis akses semua konten berbayar")
+    text = (
+        f"{header}👑 **Upgrade ke Premium — Lebih Cepat, Tanpa Ribet!**\n\n"
+        + "\n".join(perks)
+        + "\n\nPilih durasi yang paling pas buat kamu (bayar resmi via Telegram Stars):")
+    buttons = []
+    for idx, (days, price) in enumerate(plans):
+        if idx == 0:
+            label = f"⚡ {days} Hari — {price} Stars"
+        elif idx == len(plans) - 1:
+            label = f"👑 {days} Hari — {price} Stars (Paling Hemat)"
+        else:
+            label = f"🔥 {days} Hari — {price} Stars"
+        buttons.append([InlineKeyboardButton(
+            label, callback_data=f"buy_premium:{days}")])
+    await msg.reply(text, reply_markup=InlineKeyboardMarkup(buttons))
 
 
 def parse_payload(ctx, payload: str):
@@ -100,9 +151,15 @@ async def pre_checkout(ctx, _, query):
         elif currency not in (None, "XTR"):
             why = "Mata uang tidak didukung."
         elif parsed[0] == "premium":
-            if parsed[1] != ctx.cfg.premium_price_stars or (
+            plans = ctx.cfg.effective_premium_plans
+            if parsed[2] is None:
+                valid_price = (parsed[1] == ctx.cfg.premium_price_stars
+                               or (ctx.cfg.premium_days, parsed[1]) in plans)
+            else:
+                valid_price = (parsed[2], parsed[1]) in plans
+            if not valid_price or (
                     total is not None and int(total) != parsed[1]):
-                why = "Harga berubah, buat tagihan baru dengan /premium."
+                why = "Harga/paket berubah, buat tagihan baru dengan /premium."
             elif ctx.db.pending_premium_purchase(query.from_user.id):
                 why = ("Pembayaran premium sebelumnya sedang diproses; "
                        "ketik /premium untuk melanjutkannya.")
@@ -321,7 +378,7 @@ def register(ctx):
             f"↩️ Refund diproses untuk user {row['user_id']} "
             f"({row['stars']} Stars); entitlement dicabut.")
 
-    @ctx.on_callback(filters.regex("^buy_premium$"))
+    @ctx.on_callback(filters.regex(r"^buy_premium(?::(\d+))?$"))
     async def buy_premium_button(_, query):
         await query.answer()
         ctx.touch(query.from_user, started=False)
@@ -331,7 +388,18 @@ def register(ctx):
                                          action="invoice"):
             await query.message.reply("🐢 Terlalu cepat, coba lagi nanti.")
             return
-        await send_premium_invoice(ctx, query.message.chat.id)
+        if ":" in query.data:
+            days = int(query.data.split(":", 1)[1])
+            plan_map = dict(ctx.cfg.effective_premium_plans)
+            if days not in plan_map:
+                await query.message.reply(
+                    "Paket ini sudah tidak tersedia. Ketik /premium "
+                    "untuk melihat pilihan terbaru.")
+                return
+            await send_premium_invoice(
+                ctx, query.message.chat.id, days=days, price=plan_map[days])
+            return
+        await show_premium_plans(ctx, query.message, query.from_user.id)
 
     @ctx.on_message(filters.command("premium") & filters.private,
                 mutating=True)
@@ -347,11 +415,5 @@ def register(ctx):
             return
         if not await ctx.rate_ok(msg, "invoice"):
             return
-        if ctx.db.is_premium(msg.from_user.id, now=int(ctx.now())):
-            until = ctx.db.premium_until(msg.from_user.id)
-            await msg.reply(
-                f"⭐ Kamu Premium sampai "
-                f"{time.strftime('%d %b %Y', time.localtime(until))}. "
-                "Beli lagi untuk memperpanjang:")
-        await send_premium_invoice(ctx, msg.chat.id)
+        await show_premium_plans(ctx, msg, msg.from_user.id)
 

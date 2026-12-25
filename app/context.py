@@ -30,6 +30,7 @@ class BotContext:
             "inline": RateLimiter(capacity=20, refill_per_second=2.0),
             "invoice": RateLimiter(capacity=5, refill_per_second=0.1),
             "help": RateLimiter(capacity=5, refill_per_second=0.2),
+            "fsub_refresh": RateLimiter(capacity=3, refill_per_second=1 / 3),
             # Token dikonsumsi sinkron SEBELUM PBKDF2: burst paralel tidak
             # bisa melewati cek jumlah tebakan lalu membakar CPU.
             "password": RateLimiter(capacity=5, refill_per_second=1 / 120),
@@ -39,6 +40,8 @@ class BotContext:
         self.pending_delivery: set[tuple[int, int]] = set()
         self.pending_delivery_at: dict[tuple[int, int], float] = {}
         self.pending_delivery_basis: dict[tuple[int, int], str] = {}
+        # Sesi force-sub (Opsi A in-memory, TTL 30 menit): (basis, skip_ads, expires_at).
+        self.pending_fsub: dict[tuple[int, int], tuple[str, bool, float]] = {}
         # Lock per (link, user): klik konkuren tidak boleh mengirim dobel
         # dengan satu potongan kuota (reservasi kedua berstatus resume).
         self.delivery_locks: dict[tuple[int, int], asyncio.Lock] = {}

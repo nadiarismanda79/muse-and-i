@@ -92,9 +92,26 @@ class ConfigTest(unittest.TestCase):
         cfg = self.from_env()
         self.assertEqual(cfg.force_sub_mode, "balanced")
         self.assertEqual(cfg.premium_price_stars, 100)
+        self.assertEqual(cfg.premium_plans, [(7, 35), (15, 65), (30, 100)])
+        self.assertEqual(
+            cfg.effective_premium_plans, [(7, 35), (15, 65), (30, 100)])
         self.assertTrue(cfg.database_path.endswith(
             os.path.join("data", "bot.db")))
         self.assertTrue(os.path.isabs(cfg.database_path))
+
+    def test_premium_plans_parsing_and_legacy(self):
+        cfg = self.from_env(PREMIUM_PLANS="30:120, 7:40; 14:75")
+        self.assertEqual(cfg.premium_plans, [(7, 40), (14, 75), (30, 120)])
+        # Custom legacy price/days tanpa PREMIUM_PLANS tetap dihormati.
+        legacy = self.from_env(PREMIUM_DAYS="14", PREMIUM_PRICE_STARS="55")
+        self.assertEqual(legacy.premium_plans, [])
+        self.assertEqual(legacy.effective_premium_plans, [(14, 55)])
+        # PREMIUM_PLANS kosong eksplisit -> single plan fallback.
+        single = self.from_env(PREMIUM_PLANS="")
+        self.assertEqual(single.effective_premium_plans, [(30, 100)])
+        for bad in ("7:35,7:50", "7-35", "0:35", "7:0", "abc:35", "7:xyz"):
+            with self.assertRaises(SystemExit, msg=bad):
+                self.from_env(PREMIUM_PLANS=bad)
 
     def test_invalid_matrix_fails_fast(self):
         cases = [

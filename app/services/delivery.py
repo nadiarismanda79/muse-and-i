@@ -307,7 +307,10 @@ async def open_link(ctx, msg, link, user, basis: str = "token",
             await ctx.fulfill_purchase_row(msg, purchase)
         return
     if decision == "force_sub":
-        await force_sub_prompt(ctx, msg, missing)
+        ctx.pending_fsub[(user.id, link["id"])] = (
+            basis, skip_ads, ctx.now() + 1800)
+        await force_sub_prompt(
+            ctx, msg, missing, retry_link_id=link["id"])
         return
     if decision == "password_locked":
         until = ctx.db.password_locked_until(link["id"])

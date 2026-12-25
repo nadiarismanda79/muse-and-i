@@ -55,6 +55,8 @@ if HAS_PYROGRAM:
             self.documents = []
             self.photos = []
             self.edits = []
+            self.markup_edits = []
+            self.deleted = False
 
         async def reply(self, text, **kwargs):
             self.replies.append((text, kwargs))
@@ -71,6 +73,13 @@ if HAS_PYROGRAM:
         async def edit(self, text, **kwargs):
             self.edits.append(text)
             return self
+
+        async def edit_reply_markup(self, reply_markup=None):
+            self.markup_edits.append(reply_markup)
+            return self
+
+        async def delete(self):
+            self.deleted = True
 
         async def copy(self, chat_id, **kwargs):
             copied = FakeMessage(self.from_user, chat_id=chat_id)
