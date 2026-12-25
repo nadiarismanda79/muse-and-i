@@ -1,0 +1,199 @@
+"""Handler katalog publik dan inline search.
+
+Hanya link public=1 eksplisit yang tampil; membuka item katalog
+tetap lewat gerbang authorize/open_link yang sama.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+
+from pyrogram import filters
+from pyrogram.handlers import InlineQueryHandler
+from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
+                            InlineQueryResultArticle, InputTextMessageContent,
+                            Message)
+
+from ..parsing import CATALOG_PAGE_SIZE, PAGE_SIZE, md_escape
+from ..services.delivery import open_link
+
+log = logging.getLogger("muse-and-i")
+
+
+def register(ctx):
+    # -- Katalog ---------------------------------------------------------------
+    def catalog_title(row) -> str:
+        name = row["label"] or row["alias"] or f"File #{row['id']}"
+        price = f"⭐{row['price_stars']}" if row["price_stars"] else "🆓"
+        return f"{price} {name}"[:60]
+
+    def category_key(name: str) -> str:
+        return hashlib.sha1(name.lower().encode()).hexdigest()[:16]
+
+    async def show_catalog(msg, page: int = 0) -> None:
+        cats = ctx.db.catalog_categories(now=int(ctx.now()))
+        if not cats:
+            await msg.reply(
+                "📚 Katalog masih kosong. Admin: buat link publik dengan "
+                "`/genlink --public --category Video --tags anime,hd` "
+                "(--public wajib; kategori/tag hanya metadata).")
+            return
+        total_pages = max(1, (len(cats) + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = min(max(page, 0), total_pages - 1)
+        chunk = cats[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+        buttons = [[InlineKeyboardButton(
+            f"🗂️ {c['name']} ({c['n']})",
+            callback_data=f"cat:{category_key(c['name'] + chr(1) + str(c['general']))}:0")]
+            for c in chunk]
+        buttons.append([InlineKeyboardButton("🔥 Terlaris",
+                                             callback_data="cat:*:0")])
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton(
+                "⬅️ Sebelumnya", callback_data=f"cats:{page - 1}"))
+        if page + 1 < total_pages:
+            nav.append(InlineKeyboardButton(
+                "Berikutnya ➡️", callback_data=f"cats:{page + 1}"))
+        if nav:
+            buttons.append(nav)
+        await msg.reply(
+            "📚 **Katalog** — pilih kategori, atau cari lewat mode "
+            "inline bot ini di chat mana pun.",
+            reply_markup=InlineKeyboardMarkup(buttons))
+
+    @ctx.on_message(filters.command(["catalog", "katalog"]) & filters.private)
+    async def catalog_cmd(_, msg: Message):
+        ctx.touch(msg.from_user)
+        if ctx.db.is_banned(msg.from_user.id):
+            return
+        if not await ctx.rate_ok(msg, "catalog"):
+            return
+        await show_catalog(msg)
+
+    @ctx.on_callback(filters.regex(r"^cats:\d+$"))
+    async def catalog_categories_page(_, query):
+        await query.answer()
+        ctx.touch(query.from_user, started=False)
+        if ctx.db.is_banned(query.from_user.id):
+            return
+        if not ctx.limiters["callback"].allow(query.from_user.id,
+                                          action="callback"):
+            return
+        await show_catalog(query.message, page=int(query.data.split(":")[1]))
+
+    @ctx.on_callback(filters.regex(r"^cat:"))
+    async def catalog_category(_, query):
+        await query.answer()
+        ctx.touch(query.from_user, started=False)
+        if ctx.db.is_banned(query.from_user.id):
+            return
+        if not ctx.limiters["callback"].allow(query.from_user.id,
+                                          action="callback"):
+            await query.message.reply("🐢 Terlalu cepat, coba lagi nanti.")
+            return
+        parts = query.data.split(":")
+        key = parts[1] if len(parts) > 1 else ""
+        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        if key == "*":
+            name = None
+            title = "Terlaris"
+            general = False
+        else:
+            match = next(
+                (c for c in ctx.db.catalog_categories(now=int(ctx.now()))
+                 if category_key(c["name"] + chr(1) + str(c["general"]))
+                 == key), None)
+            if match is None:
+                await query.message.reply("Kategori tidak ditemukan.")
+                return
+            name, general = match["name"], bool(match["general"])
+            title = name
+        total = ctx.db.catalog_count(category=name, now=int(ctx.now()),
+                                 general=general)
+        total_pages = max(1, (total + CATALOG_PAGE_SIZE - 1)
+                          // CATALOG_PAGE_SIZE)
+        page = min(max(page, 0), total_pages - 1)
+        rows = ctx.db.catalog_links(category=name, limit=CATALOG_PAGE_SIZE,
+                                offset=page * CATALOG_PAGE_SIZE,
+                                now=int(ctx.now()), general=general)
+        if not rows:
+            await query.message.reply("Kategori ini kosong.")
+            return
+        buttons = [[InlineKeyboardButton(
+            catalog_title(r), callback_data=f"open:{r['id']}")] for r in rows]
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton(
+                "⬅️ Sebelumnya", callback_data=f"cat:{key}:{page - 1}"))
+        if page + 1 < total_pages:
+            nav.append(InlineKeyboardButton(
+                "Berikutnya ➡️", callback_data=f"cat:{key}:{page + 1}"))
+        if nav:
+            buttons.append(nav)
+        await query.message.reply(
+            f"🗂️ **{md_escape(title)}** (halaman {page + 1}/"
+            f"{total_pages}) — tekan untuk membuka:",
+            reply_markup=InlineKeyboardMarkup(buttons))
+
+    @ctx.on_callback(filters.regex(r"^open:\d+$"))
+    async def catalog_open(_, query):
+        await query.answer()
+        ctx.touch(query.from_user, started=False)
+        if ctx.db.is_banned(query.from_user.id):
+            return
+        if not ctx.limiters["callback"].allow(query.from_user.id,
+                                          action="callback"):
+            await query.message.reply("🐢 Terlalu cepat, coba lagi nanti.")
+            return
+        link = ctx.db.get_link_by_id(int(query.data[5:]))
+        # Basis katalog: authorize menolak link yang tidak public/eligible,
+        # jadi callback palsu open:<id link rahasia> tidak membuka apa pun.
+        await open_link(ctx, query.message, link, query.from_user, basis="catalog")
+
+    async def inline_search(_, query):
+        ctx.touch(query.from_user, started=False)
+        if ctx.db.is_banned(query.from_user.id):
+            await query.answer([], cache_time=5, is_personal=True)
+            return
+        if not ctx.limiters["inline"].allow(query.from_user.id, action="inline"):
+            await query.answer([], cache_time=5, is_personal=True)
+            return
+        keyword = (query.query or "").strip()
+        rows = ctx.db.catalog_links(keyword=keyword or None, limit=20,
+                                now=int(ctx.now()))
+        username = await ctx.bot_username()
+        results = []
+        for r in rows:
+            name = r["label"] or r["alias"] or f"File #{r['id']}"
+            start_param = r["alias"] or f"catalog_{r['id']}"
+            url = f"https://t.me/{username}?start={start_param}"
+            desc = " • ".join(x for x in [
+                r["category"],
+                (f"#{r['tags'].replace(',', ' #')}" if r["tags"] else None),
+                (f"{r['price_stars']} Stars" if r["price_stars"] else "Gratis"),
+                f"⬇️ {r['downloads']}x"] if x)
+            results.append(InlineQueryResultArticle(
+                title=catalog_title(r), description=desc,
+                input_message_content=InputTextMessageContent(
+                    f"📦 **{md_escape(name)}**\n{md_escape(desc)}\n{url}"),
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("📥 Ambil file", url=url)]])))
+        await query.answer(results, cache_time=10, is_personal=True,
+                           switch_pm_text="📚 Buka katalog lengkap",
+                           switch_pm_parameter="catalog")
+
+    ctx.handlers["inline_search"] = inline_search
+
+    async def _inline_wrapped(client, query):
+        try:
+            await inline_search(client, query)
+        except Exception:
+            log.exception("inline_search gagal")
+            try:
+                await query.answer([], cache_time=5, is_personal=True)
+            except Exception:
+                log.exception("gagal menjawab inline error")
+
+    ctx.app.add_handler(InlineQueryHandler(_inline_wrapped))
+    ctx.show_catalog = show_catalog
+
