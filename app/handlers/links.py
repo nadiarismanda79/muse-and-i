@@ -12,7 +12,8 @@ import logging
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..parsing import (ALL_COMMANDS, CARD_SEP, format_recent_links,
+from ..parsing import (ALL_COMMANDS, CARD_SEP, build_recent_links_rich,
+                       build_search_results_rich, format_recent_links,
                        format_search_results, is_video, md_escape, media_info,
                        parse_options, split_command_args)
 from ..tokens import format_duration, hash_password, hash_token, new_token, parse_duration
@@ -309,9 +310,14 @@ def register(ctx):
         if not rows:
             await msg.reply("Belum ada link.")
             return
-        await msg.reply(format_recent_links(
-            rows, int(ctx.now()),
-            own_only=msg.from_user.id != ctx.cfg.owner_id))
+        await ctx.ui.send_rich(
+            msg,
+            build_recent_links_rich(
+                rows, int(ctx.now()),
+                own_only=msg.from_user.id != ctx.cfg.owner_id),
+            format_recent_links(
+                rows, int(ctx.now()),
+                own_only=msg.from_user.id != ctx.cfg.owner_id))
 
     @ctx.on_message(filters.command("revoke") & filters.private & ctx.admin_filter,
                 mutating=True)
@@ -420,7 +426,10 @@ def register(ctx):
         if not rows:
             await msg.reply("Tidak ditemukan.")
             return
-        await msg.reply(format_search_results(rows, kw, int(ctx.now())))
+        await ctx.ui.send_rich(
+            msg,
+            build_search_results_rich(rows, kw, int(ctx.now())),
+            format_search_results(rows, kw, int(ctx.now())))
 
     @ctx.on_message(filters.private & ctx.admin_filter
                 & ~filters.command(ALL_COMMANDS), mutating=True)

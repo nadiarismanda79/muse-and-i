@@ -26,6 +26,7 @@ from .parsing import (ADMIN_COMMANDS, ADMIN_HELP_TEXT, ALL_COMMANDS,
                       format_recent_links, format_search_results, format_stats,
                       help_text_for, is_video, md_escape, media_info,
                       parse_options, split_command_args)
+from .rich_ui import RichUI
 from .services import delivery, payments
 from .services import vip as vip_service
 from .services.forcesub import force_sub_ok
@@ -64,8 +65,10 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     app = factory("muse-and-i", api_id=cfg.api_id, api_hash=cfg.api_hash,
                   bot_token=cfg.bot_token, workdir=workdir,
                   skip_updates=False)
+    ui = RichUI(cfg.bot_token, enabled=(client_factory is None))
     ctx = BotContext(app, cfg, db, now, workdir,
-                     filters.user(list(cfg.admin_ids)))
+                     filters.user(list(cfg.admin_ids)), ui=ui)
+    app._ui = ui
     # Referensi silang lewat ctx: delivery tidak mengimpor payments
     # (payments mengimpor open_link dari delivery).
     ctx.send_link_checkout = partial(payments.send_link_checkout, ctx)

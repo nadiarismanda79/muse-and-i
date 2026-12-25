@@ -12,6 +12,7 @@ from pyrogram.errors import UserNotParticipant
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..parsing import user_mention
+from ..rich_ui import RichButton, esc, html_mention
 from ..rotation import required_channels
 
 log = logging.getLogger("muse-and-i")
@@ -150,10 +151,10 @@ async def force_sub_ok(ctx, user_id: int) -> list[int]:
     return []
 
 
-async def force_sub_markup(ctx, missing: list[int],
-                           retry_link_id: int | None = None
-                           ) -> InlineKeyboardMarkup | None:
-    join_buttons = []
+async def force_sub_rich_buttons(ctx, missing: list[int],
+                                 retry_link_id: int | None = None
+                                 ) -> list[list[RichButton]]:
+    join_buttons: list[RichButton] = []
     for ch in missing:
         url = ctx.cfg.force_sub_invite_links.get(ch)
         if not url:
@@ -164,8 +165,8 @@ async def force_sub_markup(ctx, missing: list[int],
             except Exception:
                 log.warning("get_chat channel force-sub %s gagal", ch)
         if url:
-            join_buttons.append(InlineKeyboardButton(
-                f"📣 Channel {len(join_buttons) + 1}", url=url))
+            join_buttons.append(RichButton(
+                f"Channel {len(join_buttons) + 1}", url=url))
         else:
             await ctx.alarm_owner(
                 f"⚠️ Channel force-sub `{ch}` tidak punya @username dan "
@@ -174,21 +175,37 @@ async def force_sub_markup(ctx, missing: list[int],
                 key=f"fsub-invite:{ch}")
     buttons = [join_buttons[i:i + 2] for i in range(0, len(join_buttons), 2)]
     if retry_link_id is not None:
-        buttons.append([InlineKeyboardButton(
-            "🔄 Saya Sudah Join",
-            callback_data=f"fsub_retry:{retry_link_id}")])
-        buttons.append([InlineKeyboardButton(
-            "⭐ Skip Join (Premium)",
+        buttons.append([RichButton(
+            "Saya Sudah Join",
+            callback_data=f"fsub_retry:{retry_link_id}",
+            style="success")])
+        buttons.append([RichButton(
+            "Skip Join (Premium)",
             callback_data="buy_premium")])
-    return InlineKeyboardMarkup(buttons) if buttons else None
+    return buttons
+
+
+async def force_sub_markup(ctx, missing: list[int],
+                           retry_link_id: int | None = None
+                           ) -> InlineKeyboardMarkup | None:
+    rows = await force_sub_rich_buttons(
+        ctx, missing, retry_link_id=retry_link_id)
+    if not rows:
+        return None
+    return InlineKeyboardMarkup(
+        [[b.to_pyrogram() for b in r] for r in rows])
 
 
 async def force_sub_prompt(ctx, msg, missing: list[int],
                            retry_link_id: int | None = None,
                            user=None):
-    markup = await force_sub_markup(
+    buttons = await force_sub_rich_buttons(
         ctx, missing, retry_link_id=retry_link_id)
     who = user or getattr(msg, "from_user", None)
     text = ctx.cfg.force_sub_message.replace(
         "{first_name}", user_mention(who))
-    await msg.reply(text, reply_markup=markup)
+    html_txt = esc(ctx.cfg.force_sub_message).replace(
+        "{first_name}", html_mention(who)).replace(
+        "**Akses Terkunci**", "<b>Akses Terkunci</b>").replace(
+        "**Saya Sudah Join**", "<b>Saya Sudah Join</b>")
+    await ctx.ui.send_styled(msg, html_txt, text, buttons=buttons)

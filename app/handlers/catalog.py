@@ -15,6 +15,7 @@ from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
                             Message)
 
 from ..parsing import CARD_SEP, CATALOG_PAGE_SIZE, PAGE_SIZE, md_escape
+from ..rich_ui import RichButton, esc
 from ..services.delivery import open_link
 
 log = logging.getLogger("muse-and-i")
@@ -31,34 +32,51 @@ def register(ctx):
         return hashlib.sha1(name.lower().encode()).hexdigest()[:16]
 
     async def show_catalog(msg, page: int = 0,
-                           user_id: int | None = None) -> None:
+                           user_id: int | None = None,
+                           edit: bool = False) -> None:
         cats = ctx.db.catalog_categories(now=int(ctx.now()))
         if not cats:
             uid = (user_id if user_id is not None
                    else getattr(getattr(msg, "from_user", None), "id", None))
+            back = [[RichButton("Menu Utama", callback_data="menu_home")]]
             if uid is not None and ctx.is_admin(uid):
-                await msg.reply(
-                    f"📚 **Katalog Konten**\n{CARD_SEP}\n"
+                fallback = (
+                    f"**Katalog Konten**\n{CARD_SEP}\n"
                     "Katalog masih kosong.\n"
                     f"{CARD_SEP}\n"
                     "Admin: buat link publik dengan "
                     "`/genlink --public --category Video --tags anime,hd` "
                     "(--public wajib; kategori/tag hanya metadata).")
+                html_txt = (
+                    "<b>Katalog Konten</b>\n"
+                    f"{CARD_SEP}\n"
+                    "Katalog masih kosong.\n"
+                    f"{CARD_SEP}\n"
+                    "Admin: buat link publik dengan "
+                    "<code>/genlink --public --category Video --tags anime,hd</code>.")
             else:
-                await msg.reply(
-                    f"📚 **Katalog Konten**\n{CARD_SEP}\n"
+                fallback = (
+                    f"**Katalog Konten**\n{CARD_SEP}\n"
                     "Belum ada koleksi tersedia saat ini.\n"
                     f"{CARD_SEP}\n"
                     "Silakan periksa kembali nanti.")
+                html_txt = (
+                    "<b>Katalog Konten</b>\n"
+                    f"{CARD_SEP}\n"
+                    "Belum ada koleksi tersedia saat ini.\n"
+                    f"{CARD_SEP}\n"
+                    "Silakan periksa kembali nanti.")
+            await ctx.ui.send_styled(
+                msg, html_txt, fallback, buttons=back, edit=edit)
             return
         total_pages = max(1, (len(cats) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(max(page, 0), total_pages - 1)
         chunk = cats[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
-        buttons: list[list[InlineKeyboardButton]] = []
-        row: list[InlineKeyboardButton] = []
+        buttons: list[list[RichButton]] = []
+        row: list[RichButton] = []
         for c in chunk:
-            label = f"🗂️ {c['name']} ({c['n']})"
-            btn = InlineKeyboardButton(
+            label = f"{c['name']} ({c['n']})"
+            btn = RichButton(
                 label,
                 callback_data=(
                     f"cat:{category_key(c['name'] + chr(1) + str(c['general']))}:0"
@@ -75,23 +93,32 @@ def register(ctx):
                 buttons.append([btn])
         if row:
             buttons.append(row)
-        buttons.append([InlineKeyboardButton("🔥 Terlaris",
-                                             callback_data="cat:*:0")])
-        nav = []
+        buttons.append([RichButton("Terlaris", callback_data="cat:*:0",
+                                   style="primary")])
+        nav: list[RichButton] = []
         if page > 0:
-            nav.append(InlineKeyboardButton(
-                "⬅️ Sebelumnya", callback_data=f"cats:{page - 1}"))
+            nav.append(RichButton("Sebelumnya",
+                                  callback_data=f"cats:{page - 1}"))
         if page + 1 < total_pages:
-            nav.append(InlineKeyboardButton(
-                "Berikutnya ➡️", callback_data=f"cats:{page + 1}"))
+            nav.append(RichButton("Berikutnya",
+                                  callback_data=f"cats:{page + 1}"))
         if nav:
             buttons.append(nav)
-        await msg.reply(
-            f"📚 **Katalog Konten**\n{CARD_SEP}\n"
+        buttons.append([RichButton("Menu Utama", callback_data="menu_home")])
+        username = await ctx.bot_username()
+        fallback = (
+            f"**Katalog Konten**\n{CARD_SEP}\n"
             "Pilih kategori di bawah untuk menjelajahi koleksi.\n"
             f"{CARD_SEP}\n"
-            f"Atau cari cepat dari chat mana pun: `@{await ctx.bot_username()} kata_kunci`",
-            reply_markup=InlineKeyboardMarkup(buttons))
+            f"Atau cari cepat dari chat mana pun: `@{username} kata_kunci`")
+        html_txt = (
+            "<b>Katalog Konten</b>\n"
+            f"{CARD_SEP}\n"
+            "Pilih kategori di bawah untuk menjelajahi koleksi.\n"
+            f"{CARD_SEP}\n"
+            f"Atau cari cepat dari chat mana pun: <code>@{esc(username)} kata_kunci</code>")
+        await ctx.ui.send_styled(
+            msg, html_txt, fallback, buttons=buttons, edit=edit)
 
     @ctx.on_message(filters.command(["catalog", "katalog"]) & filters.private)
     async def catalog_cmd(_, msg: Message):
@@ -112,7 +139,7 @@ def register(ctx):
                                           action="callback"):
             return
         await show_catalog(query.message, page=int(query.data.split(":")[1]),
-                           user_id=query.from_user.id)
+                           user_id=query.from_user.id, edit=True)
 
     @ctx.on_callback(filters.regex(r"^cat:"))
     async def catalog_category(_, query):
@@ -153,22 +180,29 @@ def register(ctx):
         if not rows:
             await query.message.reply("Kategori ini belum memiliki konten.")
             return
-        buttons = [[InlineKeyboardButton(
+        buttons = [[RichButton(
             catalog_title(r), callback_data=f"open:{r['id']}")] for r in rows]
-        nav = []
+        nav: list[RichButton] = []
         if page > 0:
-            nav.append(InlineKeyboardButton(
-                "⬅️ Sebelumnya", callback_data=f"cat:{key}:{page - 1}"))
+            nav.append(RichButton(
+                "Sebelumnya", callback_data=f"cat:{key}:{page - 1}"))
         if page + 1 < total_pages:
-            nav.append(InlineKeyboardButton(
-                "Berikutnya ➡️", callback_data=f"cat:{key}:{page + 1}"))
+            nav.append(RichButton(
+                "Berikutnya", callback_data=f"cat:{key}:{page + 1}"))
         if nav:
             buttons.append(nav)
-        await query.message.reply(
-            f"🗂️ **{md_escape(title)}** · Hal {page + 1}/{total_pages}\n"
+        buttons.append([RichButton("Kembali ke Katalog",
+                                   callback_data="open_catalog")])
+        fallback = (
+            f"**{md_escape(title)}** · Hal {page + 1}/{total_pages}\n"
             f"{CARD_SEP}\n"
-            "Pilih konten yang ingin kamu buka di bawah ini.",
-            reply_markup=InlineKeyboardMarkup(buttons))
+            "Pilih konten yang ingin kamu buka di bawah ini.")
+        html_txt = (
+            f"<b>{esc(title)}</b> · Hal {page + 1}/{total_pages}\n"
+            f"{CARD_SEP}\n"
+            "Pilih konten yang ingin kamu buka di bawah ini.")
+        await ctx.ui.send_styled(
+            query.message, html_txt, fallback, buttons=buttons, edit=True)
 
     @ctx.on_callback(filters.regex(r"^open:\d+$"))
     async def catalog_open(_, query):

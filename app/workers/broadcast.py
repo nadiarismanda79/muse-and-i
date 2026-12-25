@@ -13,6 +13,7 @@ from pyrogram.errors import FloodWait, InputUserDeactivated, UserIsBlocked
 from pyrogram.types import Message
 
 from ..parsing import CARD_SEP
+from ..rich_ui import build_rich_doc, build_rich_table
 
 
 log = logging.getLogger("muse-and-i")
@@ -22,19 +23,29 @@ async def _report_broadcast_done(ctx, broadcast_id: int) -> None:
     progress = ctx.db.broadcast_progress(broadcast_id)
     info = ctx.db.get_broadcast(broadcast_id)
     text = (
-        f"✅ **Broadcast #{broadcast_id} Selesai**\n"
+        f"**Broadcast #{broadcast_id} Selesai**\n"
         f"{CARD_SEP}\n"
-        f"▸ Terkirim  : `{progress['sent']}`\n"
-        f"▸ Gagal     : `{progress['failed']}`\n"
-        f"▸ Dibatalkan: `{progress['cancelled']}`"
+        f"Terkirim   : `{progress['sent']}`\n"
+        f"Gagal      : `{progress['failed']}`\n"
+        f"Dibatalkan : `{progress['cancelled']}`"
     )
+    html_doc = build_rich_doc(
+        title=f"Broadcast #{broadcast_id} Selesai",
+        table_html=build_rich_table(
+            ["Status", "Jumlah"],
+            [
+                ["Terkirim", str(progress["sent"])],
+                ["Gagal", str(progress["failed"])],
+                ["Dibatalkan", str(progress["cancelled"])],
+            ]))
     try:
         if info and info["progress_chat_id"]:
-            await ctx.app.edit_message_text(
-                info["progress_chat_id"],
-                info["progress_message_id"], text)
+            await ctx.ui.push_rich(
+                ctx.app, info["progress_chat_id"], html_doc, text,
+                edit_message_id=info["progress_message_id"])
         elif info:
-            await ctx.app.send_message(info["created_by"], text)
+            await ctx.ui.push_rich(
+                ctx.app, info["created_by"], html_doc, text)
     except Exception:
         log.exception("gagal melaporkan hasil broadcast")
         if info:
@@ -194,13 +205,24 @@ def register(ctx):
             recipient_ids=users,
             progress_chat_id=progress.chat.id,
             progress_message_id=progress.id)
-        await progress.edit(
-            f"📣 **Broadcast #{broadcast_id} Berjalan**\n"
+        await ctx.ui.send_rich(
+            progress,
+            build_rich_doc(
+                title=f"Broadcast #{broadcast_id} Berjalan",
+                table_html=build_rich_table(
+                    ["Detail", "Nilai"],
+                    [
+                        ["Target", f"{len(users)} pengguna"],
+                        ["Status", "Antrean persisten (aman restart)"],
+                    ]),
+                footer=f"Batalkan kapan saja dengan /cancelbroadcast {broadcast_id}"),
+            f"**Broadcast #{broadcast_id} Berjalan**\n"
             f"{CARD_SEP}\n"
-            f"▸ Target : `{len(users)}` pengguna\n"
-            "▸ Status : Antrean persisten (aman restart)\n"
+            f"Target : `{len(users)}` pengguna\n"
+            "Status : Antrean persisten (aman restart)\n"
             f"{CARD_SEP}\n"
-            f"Batalkan kapan saja: `/cancelbroadcast {broadcast_id}`")
+            f"Batalkan kapan saja: `/cancelbroadcast {broadcast_id}`",
+            edit=True)
 
     @ctx.on_message(filters.command("cancelbroadcast") & filters.private
                 & ctx.admin_filter, mutating=True)

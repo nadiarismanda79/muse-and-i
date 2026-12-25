@@ -1021,7 +1021,7 @@ if HAS_PYROGRAM:
                                 for t, _ in msg.replies))
             query = FakeQuery(admin, "menu:stats")
             await app._handlers["menu_button"](app, query)
-            text = query.message.replies[0][0]
+            text = query.message.edits[-1]
             self.assertIn("milikmu", text.lower())
             self.assertNotIn("Stars", text)
 

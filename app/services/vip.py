@@ -13,6 +13,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..parsing import (CARD_SEP, format_expiry_date, md_escape,
                        parse_plans_spec)
+from ..rich_ui import RichButton, build_rich_doc, build_rich_table
 from ..storage.schema import LIFETIME_UNTIL, is_lifetime
 from ..tokens import format_duration
 
@@ -163,33 +164,40 @@ async def handle_join_request(ctx, _, request) -> None:
     ctx.vip_decline_notified[key] = ctx.now()
     name = md_escape(ch["name"])
     min_p = _min_price(ch["plans"])
-    buttons = []
+    buttons: list[list[RichButton]] = []
+    trows = []
     if min_p is not None:
-        buttons.append([InlineKeyboardButton(
-            f"🔒 Beli {ch['name'][:18]} · mulai {min_p}⭐",
-            callback_data=f"vip_view:{channel_id}")])
+        trows.append([f"Khusus {ch['name']}", f"mulai {min_p} Stars"])
+        buttons.append([RichButton(
+            f"Beli {ch['name'][:18]} · mulai {min_p} Stars",
+            callback_data=f"vip_view:{channel_id}", style="primary")])
     if ctx.cfg.vip_all_access_plans:
-        buttons.append([InlineKeyboardButton(
-            "🌐 All-Access Semua Channel", callback_data="vip_all")])
-    buttons.append([InlineKeyboardButton(
-        "👑 All-in-One Premium", callback_data="buy_premium")])
-    text = (
-        f"🔒 **Akses Channel VIP Ditolak**\n"
+        trows.append(["All-Access", "Semua channel VIP"])
+        buttons.append([RichButton(
+            "All-Access Semua Channel", callback_data="vip_all")])
+    trows.append(["All-in-One /premium", "Bebas join, sponsor & fitur VIP"])
+    buttons.append([RichButton(
+        "All-in-One Premium", callback_data="buy_premium",
+        style=None if min_p is not None else "primary")])
+    fallback = (
+        f"**Akses Channel VIP Ditolak**\n"
         f"{CARD_SEP}\n"
         f"Akses ditolak karena akunmu belum memiliki langganan aktif untuk "
         f"**{name}**.\n\n"
-        "Ketik /premium atau pilih paket di bawah untuk masuk otomatis:\n"
-        f"▸ Khusus **{name}** (tersedia pilihan durasi & Alltime)\n"
-        + ("▸ All-Access semua channel VIP\n"
-           if ctx.cfg.vip_all_access_plans else "")
-        + "▸ All-in-One /premium (bebas join, sponsor & semua fitur VIP)\n"
+        "Ketik /premium atau pilih paket di bawah untuk masuk otomatis.\n"
         f"{CARD_SEP}\n"
         "Setelah pembayaran selesai, tap Request to Join dan bot akan "
         "menyetujui secara otomatis."
     )
+    html_doc = build_rich_doc(
+        title="Akses Channel VIP Ditolak",
+        intro=(f"Akses ditolak karena akunmu belum memiliki langganan aktif "
+               f"untuk {ch['name']}. Ketik /premium atau pilih paket di bawah:"),
+        table_html=build_rich_table(["Pilihan", "Cakupan"], trows),
+        footer="Setelah pembayaran selesai, tap Request to Join untuk persetujuan otomatis.")
     try:
-        await ctx.app.send_message(
-            user.id, text, reply_markup=InlineKeyboardMarkup(buttons))
+        await ctx.ui.push_rich(
+            ctx.app, user.id, html_doc, fallback, buttons=buttons)
     except Exception:
         log.warning(
             "gagal mengirim penawaran VIP ke user %s (ditolak di %s)",
@@ -247,46 +255,61 @@ async def process_vip_maintenance(ctx) -> dict:
             reminders_by_user.setdefault(uid, []).append((cid, ch_name, until))
 
     # Kirim notifikasi member yang dikeluarkan karena masa aktif habis.
-    renew_kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔒 Perpanjang Channel VIP",
-                              callback_data="vip_menu")],
-        [InlineKeyboardButton("👑 All-in-One Premium",
-                              callback_data="buy_premium")],
-    ])
+    renew_btns = [
+        [RichButton("Perpanjang Channel VIP", callback_data="vip_menu",
+                    style="primary")],
+        [RichButton("All-in-One Premium", callback_data="buy_premium")],
+    ]
     for uid, names in kicked_by_user.items():
-        list_lines = "\n".join(f"▸ {md_escape(n)}" for n in names)
+        list_lines = "\n".join(md_escape(n) for n in names)
+        fallback = (
+            f"**Akses Channel VIP Berakhir**\n"
+            f"{CARD_SEP}\n"
+            "Masa aktif aksesmu telah berakhir sehingga kamu dikeluarkan "
+            "sementara dari:\n"
+            f"{list_lines}\n"
+            f"{CARD_SEP}\n"
+            "Kamu tidak diblokir. Perpanjang kapan saja untuk masuk "
+            "kembali secara otomatis."
+        )
+        html_doc = build_rich_doc(
+            title="Akses Channel VIP Berakhir",
+            intro="Masa aktif berakhir sehingga kamu dikeluarkan sementara dari:",
+            table_html=build_rich_table(
+                ["Channel", "Status"], [[n, "Berakhir"] for n in names]),
+            footer="Kamu tidak diblokir. Perpanjang kapan saja untuk masuk kembali otomatis.")
         try:
-            await ctx.app.send_message(
-                uid,
-                f"⏳ **Akses Channel VIP Berakhir**\n"
-                f"{CARD_SEP}\n"
-                "Masa aktif aksesmu telah berakhir sehingga kamu dikeluarkan "
-                "sementara dari:\n"
-                f"{list_lines}\n"
-                f"{CARD_SEP}\n"
-                "Kamu tidak diblokir. Perpanjang kapan saja untuk masuk "
-                "kembali secara otomatis.",
-                reply_markup=renew_kb)
+            await ctx.ui.push_rich(
+                ctx.app, uid, html_doc, fallback, buttons=renew_btns)
         except Exception:
             log.warning("notifikasi auto-kick VIP ke user %s gagal", uid)
 
     # Kirim pengingat H-1 gabungan per user (anti-spam).
     for uid, entries in reminders_by_user.items():
         lines = [
-            f"▸ {md_escape(ch_name)} (s/d `{format_expiry_date(until)}`)"
+            f"{md_escape(ch_name)} (s/d `{format_expiry_date(until)}`)"
             for _cid, ch_name, until in entries
         ]
+        fallback = (
+            f"**Akses VIP Segera Berakhir**\n"
+            f"{CARD_SEP}\n"
+            "Masa aktif aksesmu berakhir dalam kurang dari "
+            f"{format_duration(int(reminder_sec))}:\n"
+            + "\n".join(lines)
+            + f"\n{CARD_SEP}\n"
+            "Perpanjang sekarang agar tetap berada di dalam channel."
+        )
+        html_doc = build_rich_doc(
+            title="Akses VIP Segera Berakhir",
+            intro=f"Berakhir dalam kurang dari {format_duration(int(reminder_sec))}:",
+            table_html=build_rich_table(
+                ["Channel", "Berlaku s/d"],
+                [[ch_name, format_expiry_date(until)]
+                 for _cid, ch_name, until in entries]),
+            footer="Perpanjang sekarang agar tetap berada di dalam channel.")
         try:
-            await ctx.app.send_message(
-                uid,
-                f"⏳ **Akses VIP Segera Berakhir**\n"
-                f"{CARD_SEP}\n"
-                "Masa aktif aksesmu berakhir dalam kurang dari "
-                f"{format_duration(int(reminder_sec))}:\n"
-                + "\n".join(lines)
-                + f"\n{CARD_SEP}\n"
-                "Perpanjang sekarang agar tetap berada di dalam channel.",
-                reply_markup=renew_kb)
+            await ctx.ui.push_rich(
+                ctx.app, uid, html_doc, fallback, buttons=renew_btns)
             stats["reminded"] += 1
         except Exception:
             log.warning("pengingat VIP H-1 ke user %s gagal", uid)
@@ -305,20 +328,31 @@ async def process_vip_maintenance(ctx) -> dict:
             until = int(prow["premium_until"])
             if uid in ctx.cfg.admin_ids or uid in reminders_by_user:
                 continue
+            fallback = (
+                f"**Premium Segera Berakhir**\n"
+                f"{CARD_SEP}\n"
+                f"Masa aktif Premium akunmu berakhir pada "
+                f"`{format_expiry_date(until)}` "
+                f"({format_duration(max(0, until - now))} lagi).\n"
+                f"{CARD_SEP}\n"
+                "Perpanjang sekarang untuk tetap menikmati akses instan "
+                "tanpa hambatan."
+            )
+            html_doc = build_rich_doc(
+                title="Premium Segera Berakhir",
+                table_html=build_rich_table(
+                    ["Detail", "Keterangan"],
+                    [
+                        ["Berlaku s/d", format_expiry_date(until)],
+                        ["Sisa waktu", format_duration(max(0, until - now))],
+                    ]),
+                footer="Perpanjang sekarang agar akses instan tetap aktif.")
             try:
-                await ctx.app.send_message(
-                    uid,
-                    f"⏳ **Premium Segera Berakhir**\n"
-                    f"{CARD_SEP}\n"
-                    f"Masa aktif Premium akunmu berakhir pada "
-                    f"`{format_expiry_date(until)}` "
-                    f"({format_duration(max(0, until - now))} lagi).\n"
-                    f"{CARD_SEP}\n"
-                    "Perpanjang sekarang untuk tetap menikmati akses instan "
-                    "tanpa hambatan.",
-                    reply_markup=InlineKeyboardMarkup([[
-                        InlineKeyboardButton("👑 Perpanjang Premium",
-                                             callback_data="buy_premium")]]))
+                await ctx.ui.push_rich(
+                    ctx.app, uid, html_doc, fallback,
+                    buttons=[[RichButton("Perpanjang Premium",
+                                         callback_data="buy_premium",
+                                         style="primary")]])
                 stats["reminded"] += 1
             except Exception:
                 log.warning("pengingat Premium H-1 ke user %s gagal", uid)

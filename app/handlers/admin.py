@@ -17,8 +17,10 @@ import time
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..parsing import (CARD_SEP, STARTED, format_recent_links, format_stats,
+from ..parsing import (CARD_SEP, STARTED, build_recent_links_rich,
+                       build_stats_rich, format_recent_links, format_stats,
                        md_escape, split_command_args)
+from ..rich_ui import RichButton, build_rich_doc, build_rich_table
 from ..services.forcesub import required_now
 
 log = logging.getLogger("muse-and-i")
@@ -95,76 +97,130 @@ def register(ctx):
             ))
 
     # -- menu admin ---------------------------------------------------------------
-    def menu_markup():
-        return InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔗 Link Terakhir",
-                                  callback_data="menu:links"),
-             InlineKeyboardButton("📊 Statistik",
-                                  callback_data="menu:stats")],
-            [InlineKeyboardButton("📖 Panduan Admin", callback_data="help")]])
+    def menu_buttons(is_owner: bool) -> list[list[RichButton]]:
+        rows = [
+            [RichButton("Statistik", callback_data="menu:stats",
+                        style="primary"),
+             RichButton("Link Terakhir", callback_data="menu:links")],
+        ]
+        if is_owner:
+            rows.append([
+                RichButton("Channel VIP", callback_data="menu:viplist"),
+                RichButton("Panduan Admin", callback_data="help"),
+            ])
+        else:
+            rows.append([
+                RichButton("Panduan Admin", callback_data="help"),
+            ])
+        return rows
 
-    async def menu_text() -> str:
+    async def show_admin_menu(msg, is_owner: bool, *,
+                              edit: bool = False) -> None:
         req = required_now(ctx)
         lines = [
-            "🛠️ **Panel Admin**",
+            "**Panel Admin**",
             CARD_SEP,
-            "**Panduan Cepat**",
-            "▸ Kirim/forward file atau album → otomatis jadi 1 link",
-            "▸ Reply file dengan `/genlink [opsi]` → link kustom",
+            "Kirim/forward file atau album untuk membuat link cepat.",
+            "Reply file dengan `/genlink [opsi]` untuk aturan kustom.",
             "",
             f"**Force-Sub Aktif (`{ctx.cfg.force_sub_mode}`)**",
         ]
+        ch_names = []
         if req:
             for ch in req:
                 title = str(ch)
                 try:
                     chat = await ctx.app.get_chat(ch)
                     if chat.title:
-                        title = md_escape(chat.title)
+                        title = chat.title
                 except Exception:
                     pass
-                lines.append(f"▸ {title}")
+                ch_names.append(title)
+                lines.append(md_escape(title))
         else:
-            lines.append("▸ Nonaktif")
+            lines.append("Nonaktif")
         lines.extend([
             CARD_SEP,
             "Gunakan tombol di bawah untuk memantau bot.",
         ])
-        return "\n".join(lines)
+        trows = [
+            ["Upload cepat", "Kirim/forward file atau album"],
+            ["Link kustom", "Reply file dengan /genlink [opsi]"],
+            ["Force-Sub",
+             f"{ctx.cfg.force_sub_mode} ({len(req)} channel)"
+             if req else "Nonaktif"],
+        ]
+        if ch_names:
+            trows.append(["Channel wajib", ", ".join(ch_names)])
+        html_doc = build_rich_doc(
+            title="Panel Admin",
+            table_html=build_rich_table(["Pengaturan", "Status"], trows),
+            footer="Pilih menu di bawah untuk memantau bot.")
+        await ctx.ui.send_rich(
+            msg, html_doc, "\n".join(lines),
+            buttons=menu_buttons(is_owner), edit=edit)
 
     @ctx.on_message(filters.command("menu") & filters.private & ctx.admin_filter)
     async def menu_cmd(_, msg: Message):
         if not await ctx.require_admin(msg):
             return
-        await msg.reply(await menu_text(), reply_markup=menu_markup())
+        await show_admin_menu(
+            msg, msg.from_user.id == ctx.cfg.owner_id, edit=False)
 
-    @ctx.on_callback(filters.regex(r"^menu:(links|stats)$"))
+    @ctx.on_callback(filters.regex(r"^menu:(home|links|stats|viplist)$"))
     async def menu_button(_, query):
         await query.answer()
         if not ctx.is_admin(query.from_user.id):
             return
         is_owner = query.from_user.id == ctx.cfg.owner_id
-        if query.data.endswith("stats"):
+        action = query.data.split(":", 1)[1]
+        if action == "home":
+            await show_admin_menu(query.message, is_owner, edit=True)
+            return
+        if action == "viplist":
+            if not is_owner:
+                await query.message.reply("Perintah ini khusus owner bot.")
+                return
+            if ctx.show_viplist is not None:
+                await ctx.show_viplist(query.message, edit=True)
+            return
+        back = [[RichButton("Kembali ke Panel Admin",
+                            callback_data="menu:home")]]
+        if action == "stats":
             up = int(ctx.now() - STARTED)
             if is_owner:
                 s = ctx.db.stats(now=int(ctx.now()))
                 sales = ctx.db.sales_stats(now=int(ctx.now()))
-                await query.message.reply(
-                    format_stats(s, sales, up, is_owner=True))
+                await ctx.ui.send_rich(
+                    query.message,
+                    build_stats_rich(s, sales, up, is_owner=True),
+                    format_stats(s, sales, up, is_owner=True),
+                    buttons=back, edit=True)
             else:
                 s = ctx.db.stats(now=int(ctx.now()),
                                  created_by=query.from_user.id)
-                await query.message.reply(
-                    format_stats(s, None, up, is_owner=False))
+                await ctx.ui.send_rich(
+                    query.message,
+                    build_stats_rich(s, None, up, is_owner=False),
+                    format_stats(s, None, up, is_owner=False),
+                    buttons=back, edit=True)
         else:
             rows = ctx.db.recent_links(
                 10, created_by=None if is_owner else query.from_user.id)
             if not rows:
-                await query.message.reply("Belum ada link.")
+                await ctx.ui.send_rich(
+                    query.message,
+                    build_rich_doc(title="10 Link Terakhir",
+                                   intro="Belum ada link."),
+                    "Belum ada link.", buttons=back, edit=True)
                 return
-            await query.message.reply(
+            await ctx.ui.send_rich(
+                query.message,
+                build_recent_links_rich(
+                    rows, int(ctx.now()), own_only=not is_owner),
                 format_recent_links(
-                    rows, int(ctx.now()), own_only=not is_owner))
+                    rows, int(ctx.now()), own_only=not is_owner),
+                buttons=back, edit=True)
 
     @ctx.on_message(filters.command(["stats", "users"])
                 & filters.private & ctx.admin_filter)
@@ -175,16 +231,22 @@ def register(ctx):
         # non-owner hanya ringkasan link buatannya sendiri.
         is_owner = msg.from_user.id == ctx.cfg.owner_id
         if msg.command[0] == "users" and not is_owner:
-            await msg.reply("🔒 /users khusus owner bot.")
+            await msg.reply("Perintah /users khusus owner bot.")
             return
         up = int(ctx.now() - STARTED)
         if not is_owner:
             s = ctx.db.stats(now=int(ctx.now()), created_by=msg.from_user.id)
-            await msg.reply(format_stats(s, None, up, is_owner=False))
+            await ctx.ui.send_rich(
+                msg,
+                build_stats_rich(s, None, up, is_owner=False),
+                format_stats(s, None, up, is_owner=False))
             return
         s = ctx.db.stats(now=int(ctx.now()))
         sales = ctx.db.sales_stats(now=int(ctx.now()))
-        await msg.reply(format_stats(s, sales, up, is_owner=True))
+        await ctx.ui.send_rich(
+            msg,
+            build_stats_rich(s, sales, up, is_owner=True),
+            format_stats(s, sales, up, is_owner=True))
 
     @ctx.on_message(filters.command(["ban", "unban"]) & filters.private & ctx.admin_filter,
                 mutating=True)

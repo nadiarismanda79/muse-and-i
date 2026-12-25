@@ -178,7 +178,7 @@ class Config:
     ads_enabled: bool = False
     ads_count: int = 2
     ads_links: list[str] = field(default_factory=list)
-    ads_button_text: str = "📣 Sponsor — kunjungi di sini"
+    ads_button_text: str = "Sponsor — kunjungi di sini"
     # Rotasi force-subscribe
     force_sub_pool: list[int] = field(default_factory=list)
     force_sub_fixed: list[int] = field(default_factory=list)
@@ -201,6 +201,7 @@ class Config:
     premium_includes_vip_channels: bool = True
     vip_all_access_plans: list[tuple[int, int]] = field(default_factory=list)
     vip_expiry_reminder_hours: float = 24
+    start_message_custom: bool = False
 
     @property
     def effective_premium_plans(self) -> list[tuple[int, int]]:
@@ -374,6 +375,9 @@ class Config:
             return value
 
         start_message = _display("START_MESSAGE", cls.start_message, 4096)
+        start_message_custom = (
+            os.getenv("START_MESSAGE") is not None
+            and start_message != cls.start_message)
         force_sub_message = _display(
             "FORCE_SUB_MESSAGE", cls.force_sub_message, 4096)
         ads_button_text = _display(
@@ -450,4 +454,5 @@ class Config:
             vip_all_access_plans=vip_all_access_plans,
             vip_expiry_reminder_hours=_float(
                 "VIP_EXPIRY_REMINDER_HOURS", "24", 0, 720),
+            start_message_custom=start_message_custom,
         )

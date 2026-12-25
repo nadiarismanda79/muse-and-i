@@ -372,10 +372,10 @@ if HAS_PYROGRAM:
             self.assertIn("tg://user?id=3", msg.replies[0][0])
             self.assertNotIn("{first_name}", msg.replies[0][0])
             prompt_kb = msg.replies[0][1]["reply_markup"].inline_keyboard
-            # Grid 2 kolom untuk 2 channel dengan label simpel.
+            # Grid 2 kolom untuk 2 channel dengan label simpel (tanpa emoji dekoratif).
             self.assertEqual(
                 [b.text for b in prompt_kb[0]],
-                ["📣 Channel 1", "📣 Channel 2"])
+                ["Channel 1", "Channel 2"])
             callbacks = [b.callback_data for row in prompt_kb for b in row
                          if b.callback_data]
             self.assertIn(f"fsub_retry:{lid}", callbacks)
@@ -508,7 +508,8 @@ if HAS_PYROGRAM:
             kb = msg.replies[0][1]["reply_markup"].inline_keyboard
             cbs = [b.callback_data for row in kb for b in row]
             self.assertEqual(
-                cbs, ["buy_premium:7", "buy_premium:15", "buy_premium:30"])
+                cbs, ["buy_premium:7", "buy_premium:15", "buy_premium:30",
+                      "menu_home"])
 
             # Klik paket 7 hari -> invoice premium:35:7.
             await app._handlers["buy_premium_button"](
@@ -621,18 +622,18 @@ if HAS_PYROGRAM:
                 hash_token(new_token()), 1, [(12, "u3", "f3")],
                 label="Link Cabut")
             db.revoke_by_id(rev_id)
-            # /links dan menu:links memakai format kartu identik tanpa dot.
+            # /links dan menu:links memakai format kartu identik (edit in-place).
             m_links = FakeMessage(FakeUser(1), command=["links"])
             await app._handlers["links"](app, m_links)
             q_links = FakeQuery(FakeUser(1), "menu:links")
             await app._handlers["menu_button"](app, q_links)
             txt_links = m_links.replies[0][0]
-            self.assertEqual(txt_links, q_links.message.replies[0][0])
+            self.assertEqual(txt_links, q_links.message.edits[-1])
             for forbidden in ("🔴", "🟢", "⌛", "💡"):
                 self.assertNotIn(forbidden, txt_links)
             self.assertIn("────────────────────", txt_links)
             self.assertIn("vip-01", txt_links)
-            self.assertIn("⭐ 25", txt_links)
+            self.assertIn("25 Stars", txt_links)
             self.assertIn("Kedaluwarsa", txt_links)
             self.assertIn("Dicabut", txt_links)
             self.assertIn(f"#{exp_id}", txt_links)
@@ -657,11 +658,11 @@ if HAS_PYROGRAM:
             msg = FakeMessage(FakeUser(1), command=["search", "viral"])
             await app._handlers["search"](app, msg)
             text = msg.replies[0][0]
-            self.assertIn("🔎", text)
+            self.assertIn("Hasil Pencarian", text)
             self.assertIn("────────────────────", text)
-            self.assertIn("🌐 Katalog", text)
+            self.assertIn("Katalog", text)
             self.assertIn("Dicabut", text)
-            for forbidden in ("🔴", "🟢", "⌛", "💡"):
+            for forbidden in ("🔴", "🟢", "⌛", "💡", "🔎", "🌐"):
                 self.assertNotIn(forbidden, text)
 
 

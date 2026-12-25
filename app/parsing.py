@@ -14,6 +14,7 @@ import time
 from pyrogram.types import InlineKeyboardButton, Message
 
 from .config import Config
+from .rich_ui import RawHTML, RichButton, build_rich_doc, build_rich_table, esc
 from .storage.schema import is_lifetime
 from .tokens import format_duration, parse_duration
 
@@ -322,7 +323,7 @@ def user_mention(user) -> str:
 
 def format_recent_links(rows, now_ts: int, own_only: bool = False) -> str:
     header = (
-        "🔗 **10 Link Terakhir**"
+        "**10 Link Terakhir**"
         + (" (Milikmu)" if own_only else "")
         + f"\n{CARD_SEP}"
     )
@@ -339,11 +340,11 @@ def format_recent_links(rows, now_ts: int, own_only: bool = False) -> str:
         else:
             title = f"Link #{r['id']}"
         meta = [f"{r['items']} file",
-                f"⬇️ {r['downloads']}x ({r['unique_users']} user)"]
+                f"{r['downloads']}x ({r['unique_users']} user)"]
         if r["price_stars"]:
-            meta.append(f"⭐ {r['price_stars']}")
+            meta.append(f"{r['price_stars']} Stars")
         if r["public"]:
-            meta.append("🌐 Katalog")
+            meta.append("Katalog")
         if r["revoked"]:
             meta.append("Dicabut")
         elif r["expires_at"] and r["expires_at"] < now_ts:
@@ -353,8 +354,39 @@ def format_recent_links(rows, now_ts: int, own_only: bool = False) -> str:
     return header + "\n" + "\n\n".join(items) + "\n" + footer
 
 
+def build_recent_links_rich(rows, now_ts: int, own_only: bool = False) -> str:
+    title = "10 Link Terakhir" + (" (Milikmu)" if own_only else "")
+    trows = []
+    for r in rows:
+        label = r["label"]
+        alias = r["alias"]
+        if label and alias:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · {esc(label)} (<code>{esc(alias)}</code>)")
+        elif alias:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · <code>{esc(alias)}</code>")
+        elif label:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · {esc(label)}")
+        else:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · Link #{r['id']}")
+        meta = [f"{r['items']} file",
+                f"{r['downloads']}x ({r['unique_users']} user)"]
+        if r["price_stars"]:
+            meta.append(f"{r['price_stars']} Stars")
+        if r["public"]:
+            meta.append("Katalog")
+        if r["revoked"]:
+            meta.append("Dicabut")
+        elif r["expires_at"] and r["expires_at"] < now_ts:
+            meta.append("Kedaluwarsa")
+        trows.append([col1, " · ".join(meta)])
+    return build_rich_doc(
+        title=title,
+        table_html=build_rich_table(["Link", "Ringkasan"], trows),
+        footer=RawHTML("Ketik <code>/search kata_kunci</code> untuk mencari link."))
+
+
 def format_search_results(rows, keyword: str, now_ts: int) -> str:
-    header = f"🔎 **Hasil Pencarian ·** `{md_escape(keyword)}`\n{CARD_SEP}"
+    header = f"**Hasil Pencarian ·** `{md_escape(keyword)}`\n{CARD_SEP}"
     items = []
     for r in rows:
         label = r["label"]
@@ -370,18 +402,50 @@ def format_search_results(rows, keyword: str, now_ts: int) -> str:
             title = md_escape(str(caption)[:80])
         else:
             title = f"Link #{r['id']}"
-        meta = [f"⬇️ {r['downloads']}x"]
+        meta = [f"{r['downloads']}x unduh"]
         if r["price_stars"]:
-            meta.append(f"⭐ {r['price_stars']}")
+            meta.append(f"{r['price_stars']} Stars")
         if r["public"]:
-            meta.append("🌐 Katalog")
+            meta.append("Katalog")
         if r["revoked"]:
             meta.append("Dicabut")
         elif r["expires_at"] and r["expires_at"] < now_ts:
             meta.append("Kedaluwarsa")
-        items.append(f"**#{r['id']}** · {title}\n▸ " + " · ".join(meta))
+        items.append(f"**#{r['id']}** · {title}\n" + " · ".join(meta))
     footer = f"{CARD_SEP}\nMenampilkan maks. 10 hasil terbaru."
     return header + "\n" + "\n\n".join(items) + "\n" + footer
+
+
+def build_search_results_rich(rows, keyword: str, now_ts: int) -> str:
+    trows = []
+    for r in rows:
+        label = r["label"]
+        alias = r["alias"]
+        caption = r["caption"]
+        if label and alias:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · {esc(label)} (<code>{esc(alias)}</code>)")
+        elif alias:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · <code>{esc(alias)}</code>")
+        elif label:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · {esc(label)}")
+        elif caption:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · {esc(str(caption)[:80])}")
+        else:
+            col1 = RawHTML(f"<b>#{r['id']}</b> · Link #{r['id']}")
+        meta = [f"{r['downloads']}x unduh"]
+        if r["price_stars"]:
+            meta.append(f"{r['price_stars']} Stars")
+        if r["public"]:
+            meta.append("Katalog")
+        if r["revoked"]:
+            meta.append("Dicabut")
+        elif r["expires_at"] and r["expires_at"] < now_ts:
+            meta.append("Kedaluwarsa")
+        trows.append([col1, " · ".join(meta)])
+    return build_rich_doc(
+        title=RawHTML(f"Hasil Pencarian · <code>{esc(keyword)}</code>"),
+        table_html=build_rich_table(["Link", "Info"], trows),
+        footer="Menampilkan maks. 10 hasil terbaru.")
 
 
 def format_stats(stats: dict, sales: dict | None, uptime_seconds: int,
@@ -389,29 +453,75 @@ def format_stats(stats: dict, sales: dict | None, uptime_seconds: int,
     uptime = format_duration(max(0, int(uptime_seconds)))
     if not is_owner:
         return (
-            f"📊 **Statistik Link Milikmu**\n{CARD_SEP}\n"
-            f"▸ Link aktif    : `{stats['links']}` / `{stats['links_total']}`\n"
-            f"▸ File tersimpan: `{stats['files']}` file\n"
-            f"▸ Total unduh   : `{stats['downloads']}x`\n"
+            f"**Statistik Link Milikmu**\n{CARD_SEP}\n"
+            f"Link aktif     : `{stats['links']}` / `{stats['links_total']}`\n"
+            f"File tersimpan : `{stats['files']}` file\n"
+            f"Total unduh    : `{stats['downloads']}x`\n"
             f"{CARD_SEP}\n"
-            f"⏱️ Uptime: {uptime}")
+            f"Uptime: {uptime}")
     sales = sales or {"purchases": 0, "stars": 0, "premium_users": 0}
     return (
-        f"📊 **Statistik Bot**\n{CARD_SEP}\n"
+        f"**Statistik Bot**\n{CARD_SEP}\n"
         f"**Pengguna**\n"
-        f"▸ Total         : `{stats['users']}` user "
+        f"Total          : `{stats['users']}` user "
         f"(diban `{stats['banned']}` · blokir `{stats['blocked']}`)\n"
-        f"▸ Premium aktif : `{sales['premium_users']}` user\n\n"
+        f"Premium aktif  : `{sales['premium_users']}` user\n\n"
         f"**Gudang & Trafik**\n"
-        f"▸ Link aktif    : `{stats['links']}` / `{stats['links_total']}` "
+        f"Link aktif     : `{stats['links']}` / `{stats['links_total']}` "
         f"(+`{stats['bound_links']}` link pembeli)\n"
-        f"▸ File & unduh  : `{stats['files']}` file · "
+        f"File & unduh   : `{stats['files']}` file · "
         f"`{stats['downloads']}x` unduh\n\n"
         f"**Penjualan Stars**\n"
-        f"▸ Terpenuhi     : `{sales['purchases']}x` transaksi · "
+        f"Terpenuhi      : `{sales['purchases']}x` transaksi · "
         f"`{sales['stars']} Stars`\n"
         f"{CARD_SEP}\n"
-        f"⏱️ Uptime: {uptime}")
+        f"Uptime: {uptime}")
+
+
+def build_stats_rich(stats: dict, sales: dict | None, uptime_seconds: int,
+                     is_owner: bool) -> str:
+    uptime = format_duration(max(0, int(uptime_seconds)))
+    if not is_owner:
+        trows = [
+            ["Link aktif", f"{stats['links']} / {stats['links_total']}"],
+            ["File tersimpan", f"{stats['files']} file"],
+            ["Total unduh", f"{stats['downloads']}x"],
+            ["Uptime", uptime],
+        ]
+        return build_rich_doc(
+            title="Statistik Link Milikmu",
+            table_html=build_rich_table(["Metrik", "Jumlah"], trows))
+    sales = sales or {"purchases": 0, "stars": 0, "premium_users": 0}
+    trows = [
+        ["Pengguna",
+         f"{stats['users']} (diban {stats['banned']} · blokir {stats['blocked']})"],
+        ["Premium aktif", f"{sales['premium_users']} user"],
+        ["Link aktif",
+         f"{stats['links']} / {stats['links_total']} (+{stats['bound_links']} pembeli)"],
+        ["File tersimpan", f"{stats['files']} file"],
+        ["Total unduh", f"{stats['downloads']}x"],
+        ["Transaksi Stars", f"{sales['purchases']}x · {sales['stars']} Stars"],
+        ["Uptime", uptime],
+    ]
+    return build_rich_doc(
+        title="Statistik Bot",
+        table_html=build_rich_table(["Metrik", "Jumlah"], trows))
+
+
+def build_user_help_rich(bot_username: str, paid_perk: str) -> str:
+    rows = [
+        [RawHTML("<code>/catalog</code>"), "Jelajahi koleksi per kategori & terlaris"],
+        [RawHTML("<code>/vip</code>"), "Daftar & akses channel private VIP"],
+        [RawHTML("<code>/premium</code>"), f"Akses tanpa batas{paid_perk}"],
+        [RawHTML(f"<code>@{esc(bot_username)} kata</code>"), "Cari cepat dari chat mana pun"],
+        [RawHTML("<code>/ping</code>"), "Cek status dan latensi bot"],
+        [RawHTML("<code>/cancel</code>"), "Batalkan input password aktif"],
+    ]
+    return build_rich_doc(
+        title="Panduan Singkat",
+        intro="Buka link konten yang dibagikan, selesaikan verifikasi bila diminta, dan file langsung dikirim.",
+        table_html=build_rich_table(["Perintah", "Kegunaan"], rows),
+        footer="Gunakan tombol di bawah untuk kembali ke menu utama.")
 
 
 def is_video(msg) -> bool:
@@ -421,17 +531,24 @@ def is_video(msg) -> bool:
                 or mime.startswith("video/"))
 
 
-def access_buttons(cfg: Config, link_id: int, rng=random):
-    """Tombol konten terselip di antara tombol sponsor berlabel jelas."""
-    rows = [[InlineKeyboardButton("🎬 Buka Konten",
-                                  callback_data=f"deliver:{link_id}")]]
+def access_rich_buttons(cfg: Config, link_id: int,
+                        rng=random) -> list[list[RichButton]]:
+    """Tombol konten (accent success) terselip di antara sponsor netral."""
+    rows: list[list[RichButton]] = [[RichButton(
+        "Buka Konten", callback_data=f"deliver:{link_id}", style="success")]]
     if cfg.ads_enabled and cfg.ads_links and cfg.ads_count > 0:
         links = [cfg.ads_links[i % len(cfg.ads_links)]
                  for i in range(cfg.ads_count)]
         for url in links:
             rows.insert(rng.randint(0, len(rows)),
-                        [InlineKeyboardButton(cfg.ads_button_text, url=url)])
+                        [RichButton(cfg.ads_button_text, url=url)])
     return rows
+
+
+def access_buttons(cfg: Config, link_id: int, rng=random):
+    """Versi Pyrofork dari access_rich_buttons (kompatibilitas test/caller)."""
+    return [[b.to_pyrogram() for b in row]
+            for row in access_rich_buttons(cfg, link_id, rng=rng)]
 
 
 def media_info(msg: Message) -> tuple[str | None, str | None]:
@@ -442,19 +559,19 @@ def media_info(msg: Message) -> tuple[str | None, str | None]:
     return unique, caption
 
 
-USER_HELP_TEXT = f"""📖 **Panduan Singkat**
+USER_HELP_TEXT = f"""**Panduan Singkat**
 {CARD_SEP}
-▸ Buka Konten : Klik link yang dibagikan, ikuti verifikasi, file langsung dikirim.
-▸ Katalog     : Ketik /catalog untuk melihat koleksi & daftar terlaris.
-▸ Channel VIP : Ketik /vip untuk melihat & mengakses channel private VIP.
-▸ Cari Cepat  : Ketik `@bot kata_kunci` di chat mana pun.
-▸ Premium     : Ketik /premium (bebas pilih durasi atau Alltime via Stars){{paid_perk}}.
-▸ Lainnya     : /ping (cek status) · /cancel (batal input password).
+Buka Konten : Klik link yang dibagikan, ikuti verifikasi, file langsung dikirim.
+Katalog     : Ketik /catalog untuk melihat koleksi & daftar terlaris.
+Channel VIP : Ketik /vip untuk melihat & mengakses channel private VIP.
+Cari Cepat  : Ketik `@bot kata_kunci` di chat mana pun.
+Premium     : Ketik /premium (bebas pilih durasi atau Alltime via Stars){{paid_perk}}.
+Lainnya     : /ping (cek status) · /cancel (batal input password).
 {CARD_SEP}
 Gunakan tombol di bawah untuk akses cepat."""
 
 
-ADMIN_HELP_TEXT = f"""📖 **Panduan Admin**
+ADMIN_HELP_TEXT = f"""**Panduan Admin**
 {CARD_SEP}
 **Umum**
 ▸ /start — mulai / ambil file dari link
@@ -484,7 +601,7 @@ ADMIN_HELP_TEXT = f"""📖 **Panduan Admin**
 Gunakan /menu untuk akses cepat ke statistik & link terbaru."""
 
 
-HELP_TEXT = f"""📖 **Panduan Owner & Admin**
+HELP_TEXT = f"""**Panduan Owner & Admin**
 {CARD_SEP}
 **Umum**
 ▸ /start — mulai / ambil file dari link

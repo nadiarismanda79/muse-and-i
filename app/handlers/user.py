@@ -14,8 +14,11 @@ from pyrogram import ContinuePropagation, StopPropagation, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import __version__
-from ..parsing import (ALL_COMMANDS, CARD_SEP, STARTED, format_expiry_date,
+from ..parsing import (ALL_COMMANDS, CARD_SEP, STARTED,
+                       build_user_help_rich, format_expiry_date,
                        help_text_for, user_mention)
+from ..rich_ui import (RawHTML, RichButton, build_rich_doc, build_rich_table,
+                       esc, html_mention)
 from ..services.delivery import handle_token, open_link
 from ..services.forcesub import force_sub_markup, force_sub_ok
 from ..tokens import format_duration, verify_password
@@ -24,6 +27,63 @@ log = logging.getLogger("muse-and-i")
 
 
 def register(ctx):
+    async def show_start_menu(msg, user, *, edit: bool = False) -> None:
+        buttons = [
+            [RichButton("Lihat Katalog", callback_data="open_catalog",
+                        style="primary"),
+             RichButton("Channel VIP", callback_data="vip_menu")],
+            [RichButton("Paket Premium", callback_data="buy_premium"),
+             RichButton("Cara Pakai", callback_data="help")],
+        ]
+        if ctx.cfg.start_message_custom:
+            fallback = ctx.cfg.start_message.replace(
+                "{first_name}", user_mention(user))
+            html_txt = esc(ctx.cfg.start_message).replace(
+                "{first_name}", html_mention(user))
+            await ctx.ui.send_styled(
+                msg, html_txt, fallback, buttons=buttons, edit=edit)
+            return
+        rows = [
+            ["Katalog", "Jelajahi koleksi file per kategori"],
+            ["Channel VIP", "Akses channel private otomatis"],
+            ["Premium", "Bebas join channel, sponsor & semua fitur VIP"],
+            ["Cari Cepat", "Ketik @username kata_kunci di chat mana pun"],
+        ]
+        username = await ctx.bot_username()
+        rows[3][1] = RawHTML(
+            f"Ketik <code>@{esc(username)} kata_kunci</code> di chat mana pun")
+        html_doc = build_rich_doc(
+            title=RawHTML(f"Halo, {html_mention(user)}"),
+            intro="Punya link konten? Buka langsung dan file akan dikirim ke sini.",
+            table_html=build_rich_table(["Menu", "Keterangan"], rows),
+            footer="Pilih menu di bawah untuk mulai.")
+        fallback = ctx.cfg.start_message.replace(
+            "{first_name}", user_mention(user))
+        await ctx.ui.send_rich(
+            msg, html_doc, fallback, buttons=buttons, edit=edit)
+
+    async def send_help_screen(msg, user_id: int, *, edit: bool = False):
+        username = await ctx.bot_username()
+        if ctx.is_admin(user_id):
+            text = help_text_for(ctx, user_id, username)
+            buttons = (
+                [[RichButton("Panel Admin", callback_data="menu:home",
+                             style="primary")]]
+                if edit else None
+            )
+            await ctx.ui.send_styled(
+                msg, esc(text), text, buttons=buttons, edit=edit)
+            return
+        paid_perk = (
+            ", bebas sponsor & semua konten VIP"
+            if ctx.cfg.premium_includes_paid_links else " & bebas sponsor")
+        html_doc = build_user_help_rich(username, paid_perk)
+        fallback = help_text_for(ctx, user_id, username)
+        buttons = [[RichButton("Menu Utama", callback_data="menu_home",
+                               style="primary")]]
+        await ctx.ui.send_rich(
+            msg, html_doc, fallback, buttons=buttons, edit=edit)
+
     # -- perintah user ------------------------------------------------------------
     @ctx.on_message(filters.command("start") & filters.private,
                 mutating=True)
@@ -45,17 +105,18 @@ def register(ctx):
             else:
                 await handle_token(ctx, msg, param)
             return
-        await msg.reply(
-            ctx.cfg.start_message.replace(
-                "{first_name}", user_mention(msg.from_user)),
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📚 Lihat Katalog",
-                                      callback_data="open_catalog"),
-                 InlineKeyboardButton("⭐ Paket Premium",
-                                      callback_data="buy_premium")],
-                [InlineKeyboardButton("🔒 Channel VIP",
-                                      callback_data="vip_menu"),
-                 InlineKeyboardButton("📖 Cara Pakai", callback_data="help")]]))
+        await show_start_menu(msg, msg.from_user, edit=False)
+
+    @ctx.on_callback(filters.regex("^menu_home$"))
+    async def menu_home_button(_, query):
+        await query.answer()
+        ctx.touch(query.from_user, started=False)
+        if ctx.db.is_banned(query.from_user.id):
+            return
+        if not ctx.limiters["callback"].allow(
+                query.from_user.id, action="callback"):
+            return
+        await show_start_menu(query.message, query.from_user, edit=True)
 
     @ctx.on_callback(filters.regex("^open_catalog$"))
     async def open_catalog_button(_, query):
@@ -68,7 +129,8 @@ def register(ctx):
             await query.message.reply(
                 "Terlalu cepat. Tunggu sebentar lalu coba lagi.")
             return
-        await ctx.show_catalog(query.message, user_id=query.from_user.id)
+        await ctx.show_catalog(
+            query.message, user_id=query.from_user.id, edit=True)
 
     @ctx.on_callback(filters.regex("^help$"))
     async def help_button(_, query):
@@ -76,16 +138,8 @@ def register(ctx):
         if ctx.db.is_banned(query.from_user.id):
             await query.answer()
             return
-        markup = None
-        if not ctx.is_admin(query.from_user.id):
-            markup = InlineKeyboardMarkup([[
-                InlineKeyboardButton("📚 Lihat Katalog",
-                                     callback_data="open_catalog"),
-                InlineKeyboardButton("⭐ Paket Premium",
-                                     callback_data="buy_premium")]])
-        await query.message.reply(
-            help_text_for(ctx, query.from_user.id, await ctx.bot_username()),
-            reply_markup=markup)
+        await send_help_screen(
+            query.message, query.from_user.id, edit=True)
         await query.answer()
 
     @ctx.on_callback(filters.regex(r"^fsub_retry:\d+$"))
@@ -179,16 +233,7 @@ def register(ctx):
             return
         if not await ctx.rate_ok(msg, "help"):
             return
-        markup = None
-        if not ctx.is_admin(msg.from_user.id):
-            markup = InlineKeyboardMarkup([[
-                InlineKeyboardButton("📚 Lihat Katalog",
-                                     callback_data="open_catalog"),
-                InlineKeyboardButton("⭐ Paket Premium",
-                                     callback_data="buy_premium")]])
-        await msg.reply(
-            help_text_for(ctx, msg.from_user.id, await ctx.bot_username()),
-            reply_markup=markup)
+        await send_help_screen(msg, msg.from_user.id, edit=False)
 
     @ctx.on_message(filters.command("ping") & filters.private)
     async def ping(_, msg: Message):
@@ -205,24 +250,31 @@ def register(ctx):
         db_ms = (time.perf_counter() - t_db) * 1000
         uptime = format_duration(max(0, int(ctx.now() - STARTED)))
         uid = msg.from_user.id
+        is_free = False
         if ctx.db.is_premium(uid, now=int(ctx.now())):
             until = ctx.db.premium_until(uid)
-            status_text = f"⭐ Premium (s/d `{format_expiry_date(until)}`)"
+            status_plain = f"Premium (s/d {format_expiry_date(until)})"
             footer = "Status akun Premium aktif."
         elif ctx.is_admin(uid):
-            status_text = "🛠️ Admin"
+            status_plain = "Admin"
             footer = "Gunakan /menu untuk membuka panel admin."
         else:
-            status_text = "Gratis"
-            footer = (
-                "Ingin akses instan tanpa join channel & sponsor? Cek /premium.")
+            status_plain = "Gratis"
+            footer = "Ingin akses instan tanpa join channel & sponsor? Cek /premium."
+            is_free = True
+        trows = [
+            ["Telegram", f"{tg_ms} ms"],
+            ["Database", f"{db_ms:.1f} ms"],
+            ["Uptime", uptime],
+            ["Akun", status_plain],
+        ]
         lines = [
-            "🏓 **Status Layanan**",
+            "**Status Layanan**",
             CARD_SEP,
-            f"▸ Telegram : `{tg_ms} ms`",
-            f"▸ Database : `{db_ms:.1f} ms`",
-            f"▸ Uptime   : {uptime}",
-            f"▸ Akunmu   : {status_text}",
+            f"Telegram : `{tg_ms} ms`",
+            f"Database : `{db_ms:.1f} ms`",
+            f"Uptime   : {uptime}",
+            f"Akunmu   : {status_plain}",
         ]
         if uid == ctx.cfg.owner_id:
             hb_path = pathlib.Path(ctx.workdir) / "heartbeat"
@@ -231,11 +283,24 @@ def register(ctx):
                 hb_info = f"{hb_age} detik lalu"
             except (OSError, ValueError):
                 hb_info = "belum ada"
+            trows.append([
+                "Heartbeat",
+                f"{hb_info} · Album aktif: {len(ctx.active_album_tasks)}"])
             lines.append(
-                f"▸ Heartbeat: {hb_info} · Album aktif: "
+                f"Heartbeat: {hb_info} · Album aktif: "
                 f"{len(ctx.active_album_tasks)}")
         lines.extend([CARD_SEP, footer])
-        await m.edit("\n".join(lines))
+        html_doc = build_rich_doc(
+            title="Status Layanan",
+            table_html=build_rich_table(["Metrik", "Nilai"], trows),
+            footer=footer)
+        buttons = (
+            [[RichButton("Upgrade Premium", callback_data="buy_premium",
+                         style="primary")]]
+            if is_free else None
+        )
+        await ctx.ui.send_rich(
+            m, html_doc, "\n".join(lines), buttons=buttons, edit=True)
 
     @ctx.on_message(filters.command("cancel") & filters.private)
     async def cancel_cmd(_, msg: Message):

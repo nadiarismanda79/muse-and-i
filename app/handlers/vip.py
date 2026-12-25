@@ -12,9 +12,11 @@ from pyrogram.enums import ChatMemberStatus, ChatType
 from pyrogram.handlers import ChatJoinRequestHandler
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..parsing import (CARD_SEP, format_expiry_date, format_plan_short,
-                       md_escape, parse_plans_spec, parse_vip_channel_options,
-                       serialize_plans, split_command_args)
+from ..parsing import (CARD_SEP, format_expiry_date, format_plan_duration,
+                       format_plan_short, md_escape, parse_plans_spec,
+                       parse_vip_channel_options, serialize_plans,
+                       split_command_args)
+from ..rich_ui import RawHTML, RichButton, build_rich_doc, build_rich_table, esc
 from ..services.payments import (fulfill_purchase_row, plan_button_label,
                                  send_vip_all_invoice, send_vip_channel_invoice)
 from ..services.vip import (effective_until, ensure_invite_link,
@@ -43,31 +45,46 @@ def register(ctx):
     ctx.handlers["vip_join_request"] = _join_request_handler
     ctx.app.add_handler(ChatJoinRequestHandler(_join_request_handler))
 
-    async def show_vip_menu(msg, user_id: int) -> None:
+    async def show_vip_menu(msg, user_id: int, *, edit: bool = False) -> None:
         channels = ctx.db.list_vip_channels(active_only=True)
         if not channels:
+            back = [[RichButton("Menu Utama", callback_data="menu_home")]]
             if ctx.is_admin(user_id):
-                await msg.reply(
-                    f"🔒 **Channel Private VIP**\n{CARD_SEP}\n"
+                fallback = (
+                    f"**Channel Private VIP**\n{CARD_SEP}\n"
                     "Belum ada channel VIP yang ditambahkan.\n"
                     f"{CARD_SEP}\n"
                     "Owner: tambahkan dengan `/vipadd -100... --plans "
                     "7:20,30:50,alltime:150 --name \"Nama Channel\"`.")
+                html_doc = build_rich_doc(
+                    title="Channel Private VIP",
+                    intro="Belum ada channel VIP yang ditambahkan.",
+                    footer=RawHTML(
+                        'Owner: tambahkan dengan <code>/vipadd -100... '
+                        '--plans 7:20,30:50,alltime:150 --name "Nama"</code>.'))
             else:
-                await msg.reply(
-                    f"🔒 **Channel Private VIP**\n{CARD_SEP}\n"
+                fallback = (
+                    f"**Channel Private VIP**\n{CARD_SEP}\n"
                     "Belum ada channel VIP tersedia saat ini.\n"
                     f"{CARD_SEP}\n"
                     "Silakan periksa kembali nanti.")
+                html_doc = build_rich_doc(
+                    title="Channel Private VIP",
+                    intro="Belum ada channel VIP tersedia saat ini.",
+                    footer="Silakan periksa kembali nanti.")
+            await ctx.ui.send_rich(
+                msg, html_doc, fallback, buttons=back, edit=edit)
             return
         now = int(ctx.now())
         lines = [
-            "🔒 **Channel Private VIP**",
+            "**Channel Private VIP**",
             CARD_SEP,
             "Akses eksklusif channel private dengan persetujuan otomatis.",
             "",
         ]
-        buttons: list[list[InlineKeyboardButton]] = []
+        trows = []
+        buttons: list[list[RichButton]] = []
+        accent_used = False
         for idx, ch in enumerate(channels, start=1):
             cid = int(ch["channel_id"])
             plans = parse_plans_spec(ch["plans"], allow_alltime=True)
@@ -75,11 +92,12 @@ def register(ctx):
             until = effective_until(ctx, user_id, cid)
             name = md_escape(ch["name"])
             if until > now:
-                if is_lifetime(until):
-                    status = "Aktif · `Selamanya (Alltime)`"
-                else:
-                    status = f"Aktif s/d `{format_expiry_date(until)}`"
-                lines.append(f"{idx}. **{name}** · {status}")
+                status_plain = (
+                    "Aktif · Selamanya (Alltime)"
+                    if is_lifetime(until)
+                    else f"Aktif s/d {format_expiry_date(until)}")
+                lines.append(f"{idx}. **{name}** · {status_plain}")
+                trows.append([ch["name"], status_plain])
                 invite_url = ch["invite_link"]
                 if not invite_url:
                     try:
@@ -88,29 +106,47 @@ def register(ctx):
                         log.warning(
                             "gagal membuat invite link channel VIP %s", cid)
                 if invite_url:
-                    buttons.append([InlineKeyboardButton(
-                        f"🚪 Masuk: {ch['name'][:22]}", url=invite_url)])
+                    btn_style = "success" if not accent_used else None
+                    accent_used = True
+                    buttons.append([RichButton(
+                        f"Masuk: {ch['name'][:22]}", url=invite_url,
+                        style=btn_style)])
             else:
-                lines.append(
-                    f"{idx}. **{name}** · mulai `{min_price} Stars`")
-                buttons.append([InlineKeyboardButton(
-                    f"🔒 {ch['name'][:18]} · mulai {min_price}⭐",
+                status_plain = f"mulai {min_price} Stars"
+                lines.append(f"{idx}. **{name}** · {status_plain}")
+                trows.append([ch["name"], status_plain])
+                buttons.append([RichButton(
+                    f"{ch['name'][:18]} · mulai {min_price} Stars",
                     callback_data=f"vip_view:{cid}")])
             if ch["description"]:
                 lines.append(f"   {md_escape(ch['description'])}")
-            lines.append("")
-        lines.append(CARD_SEP)
-        lines.append("Pilih channel di bawah untuk masuk atau membeli akses.")
+        lines.extend([
+            "",
+            CARD_SEP,
+            "Pilih channel di bawah untuk masuk atau membeli akses.",
+        ])
         if ctx.cfg.vip_all_access_plans:
-            buttons.append([InlineKeyboardButton(
-                "🌐 All-Access Semua Channel", callback_data="vip_all")])
-        buttons.append([InlineKeyboardButton(
-            "👑 All-in-One Premium", callback_data="buy_premium")])
-        await msg.reply(
-            "\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
+            all_style = "primary" if not accent_used else None
+            accent_used = True
+            buttons.append([RichButton(
+                "All-Access Semua Channel", callback_data="vip_all",
+                style=all_style)])
+        prem_style = "primary" if not accent_used else None
+        buttons.append([RichButton(
+            "All-in-One Premium", callback_data="buy_premium",
+            style=prem_style)])
+        buttons.append([RichButton("Menu Utama", callback_data="menu_home")])
+        html_doc = build_rich_doc(
+            title="Channel Private VIP",
+            intro="Akses eksklusif channel private dengan persetujuan otomatis.",
+            table_html=build_rich_table(["Channel", "Status / Harga"], trows),
+            footer="Pilih channel di bawah untuk masuk atau membeli akses.")
+        await ctx.ui.send_rich(
+            msg, html_doc, "\n".join(lines), buttons=buttons, edit=edit)
 
     async def show_vip_channel_checkout(msg, user_id: int,
-                                        channel_id: int) -> None:
+                                        channel_id: int, *,
+                                        edit: bool = True) -> None:
         ch = ctx.db.get_vip_channel(channel_id)
         if not ch or not ch["active"]:
             await msg.reply("Channel VIP ini tidak lagi tersedia.")
@@ -119,39 +155,52 @@ def register(ctx):
         until = effective_until(ctx, user_id, channel_id)
         now = int(ctx.now())
         name = md_escape(ch["name"])
-        lines = [
-            f"🔒 **{name}**",
-            CARD_SEP,
-        ]
+        lines = [f"**{name}**", CARD_SEP]
         if ch["description"]:
             lines.extend([md_escape(ch["description"]), ""])
         lines.extend([
-            "▸ Akses  : Channel private (persetujuan otomatis)",
-            "▸ Paket  : " + _fmt_plans_inline(plans),
+            "Akses  : Channel private (persetujuan otomatis)",
+            "Paket  : " + _fmt_plans_inline(plans),
         ])
+        intro = ch["description"] or "Akses channel private dengan persetujuan otomatis."
         if until > now:
-            lines.append(
-                f"▸ Status : Aktif s/d `{format_expiry_date(until)}`")
-        lines.append(CARD_SEP)
-        lines.append("Pilih durasi di bawah · Pembayaran resmi via Stars.")
-        buttons = []
+            status_line = f"Aktif s/d {format_expiry_date(until)}"
+            lines.append(f"Status : {status_line}")
+            intro = f"{intro} (Status: {status_line})"
+        lines.extend([CARD_SEP, "Pilih durasi di bawah · Pembayaran resmi via Stars."])
+        trows = [
+            [format_plan_duration(days), f"{price} Stars"]
+            for days, price in plans
+        ]
+        buttons: list[list[RichButton]] = []
         if not is_lifetime(ctx.db.vip_access_until(user_id, channel_id)):
+            rec_idx = next(
+                (i for i, (d, _p) in enumerate(plans) if d == 30),
+                len(plans) - 1)
             for idx, (days, price) in enumerate(plans):
-                buttons.append([InlineKeyboardButton(
+                buttons.append([RichButton(
                     plan_button_label(days, price, idx, len(plans)),
-                    callback_data=f"buy_vip_ch:{channel_id}:{days}")])
+                    callback_data=f"buy_vip_ch:{channel_id}:{days}",
+                    style="success" if idx == rec_idx else None)])
         elif ch["invite_link"]:
-            buttons.append([InlineKeyboardButton(
-                f"🚪 Masuk: {ch['name'][:22]}", url=ch["invite_link"])])
+            buttons.append([RichButton(
+                f"Masuk: {ch['name'][:22]}", url=ch["invite_link"],
+                style="success")])
         if ctx.cfg.vip_all_access_plans:
-            buttons.append([InlineKeyboardButton(
-                "🌐 All-Access Semua Channel", callback_data="vip_all")])
-        buttons.append([InlineKeyboardButton(
-            "👑 All-in-One Premium", callback_data="buy_premium")])
-        await msg.reply(
-            "\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
+            buttons.append([RichButton(
+                "All-Access Semua Channel", callback_data="vip_all")])
+        buttons.append([RichButton(
+            "Kembali ke Channel VIP", callback_data="vip_menu")])
+        html_doc = build_rich_doc(
+            title=ch["name"],
+            intro=intro,
+            table_html=build_rich_table(["Durasi", "Harga"], trows),
+            footer="Pembayaran resmi via Telegram Stars.")
+        await ctx.ui.send_rich(
+            msg, html_doc, "\n".join(lines), buttons=buttons, edit=edit)
 
-    async def show_vip_all_checkout(msg, user_id: int) -> None:
+    async def show_vip_all_checkout(msg, user_id: int, *,
+                                    edit: bool = True) -> None:
         plans = ctx.cfg.vip_all_access_plans
         if not plans:
             await msg.reply("Paket All-Access Channel sedang tidak aktif.")
@@ -159,7 +208,7 @@ def register(ctx):
         channels = ctx.db.list_vip_channels(active_only=True)
         all_until = ctx.db.vip_access_until(user_id, 0)
         lines = [
-            "🌐 **All-Access Channel VIP**",
+            "**All-Access Channel VIP**",
             CARD_SEP,
             "Akses ke seluruh Channel Private VIP (termasuk channel baru "
             "yang ditambahkan nanti).",
@@ -168,27 +217,46 @@ def register(ctx):
         if channels:
             lines.append(f"**Termasuk ({len(channels)} channel)**")
             for ch in channels[:10]:
-                lines.append(f"▸ {md_escape(ch['name'])}")
+                lines.append(md_escape(ch["name"]))
             if len(channels) > 10:
-                lines.append(f"▸ ... dan {len(channels) - 10} channel lainnya")
+                lines.append(f"... dan {len(channels) - 10} channel lainnya")
             lines.append("")
+        intro = "Akses ke seluruh Channel Private VIP, termasuk channel baru."
+        if channels:
+            names = ", ".join(ch["name"] for ch in channels[:6])
+            extra = f" (+{len(channels) - 6} lainnya)" if len(channels) > 6 else ""
+            intro = f"Termasuk: {names}{extra}."
         if all_until > int(ctx.now()):
-            lines.append(
-                f"Status saat ini: Aktif s/d `{format_expiry_date(all_until)}`")
+            st = f"Status saat ini: Aktif s/d {format_expiry_date(all_until)}"
+            lines.append(st)
+            intro = f"{intro} {st}."
         lines.extend([
             CARD_SEP,
             "Pilih durasi di bawah · Pembayaran resmi via Telegram Stars.",
         ])
-        buttons = []
+        trows = [
+            [format_plan_duration(days), f"{price} Stars"]
+            for days, price in plans
+        ]
+        buttons: list[list[RichButton]] = []
         if not is_lifetime(all_until):
+            rec_idx = next(
+                (i for i, (d, _p) in enumerate(plans) if d == 30),
+                len(plans) - 1)
             for idx, (days, price) in enumerate(plans):
-                buttons.append([InlineKeyboardButton(
+                buttons.append([RichButton(
                     plan_button_label(days, price, idx, len(plans)),
-                    callback_data=f"buy_vip_all:{days}")])
-        buttons.append([InlineKeyboardButton(
-            "👑 All-in-One Premium", callback_data="buy_premium")])
-        await msg.reply(
-            "\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
+                    callback_data=f"buy_vip_all:{days}",
+                    style="success" if idx == rec_idx else None)])
+        buttons.append([RichButton(
+            "Kembali ke Channel VIP", callback_data="vip_menu")])
+        html_doc = build_rich_doc(
+            title="All-Access Channel VIP",
+            intro=intro,
+            table_html=build_rich_table(["Durasi", "Harga"], trows),
+            footer="Pembayaran resmi via Telegram Stars.")
+        await ctx.ui.send_rich(
+            msg, html_doc, "\n".join(lines), buttons=buttons, edit=edit)
 
     # -- user commands & callbacks ----------------------------------------
     @ctx.on_message(filters.command("vip") & filters.private)
@@ -211,7 +279,7 @@ def register(ctx):
             await query.message.reply(
                 "Terlalu cepat. Tunggu sebentar lalu coba lagi.")
             return
-        await show_vip_menu(query.message, query.from_user.id)
+        await show_vip_menu(query.message, query.from_user.id, edit=True)
 
     @ctx.on_callback(filters.regex(r"^vip_view:-100\d+$"))
     async def vip_view_button(_, query):
@@ -226,7 +294,7 @@ def register(ctx):
             return
         channel_id = int(query.data.split(":", 1)[1])
         await show_vip_channel_checkout(
-            query.message, query.from_user.id, channel_id)
+            query.message, query.from_user.id, channel_id, edit=True)
 
     @ctx.on_callback(filters.regex("^vip_all$"))
     async def vip_all_button(_, query):
@@ -239,7 +307,7 @@ def register(ctx):
             await query.message.reply(
                 "Terlalu cepat. Tunggu sebentar lalu coba lagi.")
             return
-        await show_vip_all_checkout(query.message, query.from_user.id)
+        await show_vip_all_checkout(query.message, query.from_user.id, edit=True)
 
     @ctx.on_callback(filters.regex(r"^buy_vip_ch:-100\d+:\d+$"))
     async def buy_vip_ch_button(_, query):
@@ -479,18 +547,25 @@ def register(ctx):
             f"{CARD_SEP}\n"
             "Invite link bot dicabut. Riwayat transaksi pembeli tetap aman.")
 
-    @ctx.on_message(
-        filters.command("viplist") & filters.private & ctx.admin_filter)
-    async def viplist(_, msg: Message):
-        if not await ctx.require_owner(msg):
-            return
+    async def show_viplist(msg, *, edit: bool = False) -> None:
         rows = ctx.db.list_vip_channels(active_only=False)
+        back = (
+            [[RichButton("Kembali ke Panel Admin",
+                         callback_data="menu:home")]]
+            if edit else None
+        )
         if not rows:
-            await msg.reply(
-                f"🔒 **Daftar Channel VIP**\n{CARD_SEP}\n"
+            fallback = (
+                f"**Daftar Channel VIP**\n{CARD_SEP}\n"
                 "Belum ada channel VIP terdaftar.")
+            html_doc = build_rich_doc(
+                title="Daftar Channel VIP",
+                intro="Belum ada channel VIP terdaftar.")
+            await ctx.ui.send_rich(
+                msg, html_doc, fallback, buttons=back, edit=edit)
             return
-        blocks = [f"🔒 **Daftar Channel VIP**\n{CARD_SEP}"]
+        blocks = [f"**Daftar Channel VIP**\n{CARD_SEP}"]
+        trows = []
         for ch in rows:
             cid = int(ch["channel_id"])
             status = "Aktif" if ch["active"] else "Nonaktif"
@@ -498,13 +573,36 @@ def register(ctx):
             members = ctx.db.vip_member_count(cid)
             blocks.append(
                 f"**{md_escape(ch['name'])}** (`{cid}`)\n"
-                f"▸ Status : {status} · `{members}` member aktif\n"
-                f"▸ Paket  : {_fmt_plans_inline(plans)}")
+                f"Status : {status} · `{members}` member aktif\n"
+                f"Paket  : {_fmt_plans_inline(plans)}")
+            trows.append([
+                RawHTML(f"<b>{esc(ch['name'])}</b><br/><code>{cid}</code>"),
+                f"{status} · {members} member"])
+        footer = (
+            "All-Access: "
+            + ", ".join(
+                f"{'Alltime' if d == 0 else f'{d}h'} {p} Stars"
+                for d, p in ctx.cfg.vip_all_access_plans)
+            if ctx.cfg.vip_all_access_plans else None
+        )
         if ctx.cfg.vip_all_access_plans:
             blocks.append(
                 f"{CARD_SEP}\n"
                 "All-Access: "
                 + _fmt_plans_inline(ctx.cfg.vip_all_access_plans))
-        await msg.reply("\n\n".join(blocks))
+        html_doc = build_rich_doc(
+            title="Daftar Channel VIP",
+            table_html=build_rich_table(["Channel", "Status & Member"], trows),
+            footer=footer)
+        await ctx.ui.send_rich(
+            msg, html_doc, "\n\n".join(blocks), buttons=back, edit=edit)
+
+    @ctx.on_message(
+        filters.command("viplist") & filters.private & ctx.admin_filter)
+    async def viplist(_, msg: Message):
+        if not await ctx.require_owner(msg):
+            return
+        await show_viplist(msg, edit=False)
 
     ctx.show_vip_menu = show_vip_menu
+    ctx.show_viplist = show_viplist

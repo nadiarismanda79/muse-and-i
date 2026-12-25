@@ -16,13 +16,14 @@ log = logging.getLogger("muse-and-i")
 
 
 class BotContext:
-    def __init__(self, app, cfg, db, now, workdir, admin_filter):
+    def __init__(self, app, cfg, db, now, workdir, admin_filter, ui=None):
         self.app = app
         self.cfg = cfg
         self.db = db
         self.now = now
         self.workdir = workdir
         self.admin_filter = admin_filter
+        self.ui = ui
         self.limiters = {
             "start": RateLimiter(capacity=8, refill_per_second=0.4),
             "catalog": RateLimiter(capacity=10, refill_per_second=0.5),
@@ -77,6 +78,7 @@ class BotContext:
         self.show_catalog = None
         self.enforce_user_vip_access = None
         self.show_vip_menu = None
+        self.show_viplist = None
 
     # -- pembungkus handler: tidak ada kegagalan senyap -------------------
     async def alarm_owner(self, text: str, key: str | None = None,

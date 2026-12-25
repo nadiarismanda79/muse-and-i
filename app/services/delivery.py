@@ -11,7 +11,7 @@ import logging
 from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from ..parsing import CARD_SEP, access_buttons, is_video, md_escape
+from ..parsing import CARD_SEP, access_rich_buttons, is_video, md_escape
 from ..tokens import format_duration, hash_token, valid_token_format
 from .forcesub import force_sub_ok, force_sub_prompt
 
@@ -340,14 +340,20 @@ async def gate_or_deliver(ctx, msg, link, user=None, skip_ads=False,
         ctx.pending_delivery.add((user.id, link["id"]))
         ctx.pending_delivery_at[(user.id, link["id"])] = ctx.now() + 600
         ctx.pending_delivery_basis[(user.id, link["id"])] = basis
-        await msg.reply(
+        buttons = access_rich_buttons(ctx.cfg, link["id"])
+        fallback = (
             f"**Konten Siap Dibuka**\n"
             f"{CARD_SEP}\n"
             "Tap tombol **Buka Konten** di bawah untuk menerima file.\n"
             f"{CARD_SEP}\n"
-            "Klik Sponsor untuk membantu layanan ini tetap aktif dan gratis.",
-            reply_markup=InlineKeyboardMarkup(
-                access_buttons(ctx.cfg, link["id"])))
+            "Klik Sponsor untuk membantu layanan ini tetap aktif dan gratis.")
+        html_txt = (
+            f"<b>Konten Siap Dibuka</b>\n"
+            f"{CARD_SEP}\n"
+            "Tap tombol <b>Buka Konten</b> di bawah untuk menerima file.\n"
+            f"{CARD_SEP}\n"
+            "Klik Sponsor untuk membantu layanan ini tetap aktif dan gratis.")
+        await ctx.ui.send_styled(msg, html_txt, fallback, buttons=buttons)
         return
     await deliver(ctx, msg, link, user=user, count_quota=count_quota)
 
