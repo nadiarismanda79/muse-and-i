@@ -228,6 +228,8 @@ def register(ctx):
         ctx.db.set_banned(target, banned, banned_by=actor)
         if banned:
             ctx.db.clear_force_sub_pass(target)
+            if ctx.enforce_user_vip_access is not None:
+                await ctx.enforce_user_vip_access(target, permanent=True)
         await msg.reply("🚫 User diban." if banned else "✅ Ban dicabut.")
 
     @ctx.on_message(filters.command("resetfsub") & filters.private & ctx.admin_filter,
@@ -270,6 +272,9 @@ def register(ctx):
                 # Telegram sudah me-refund; selaraskan ledger supaya
                 # entitlement benar-benar tercabut.
                 ctx.db.mark_refunded(charge_id, now=int(ctx.now()))
+                if ctx.enforce_user_vip_access is not None:
+                    await ctx.enforce_user_vip_access(
+                        purchase["user_id"], permanent=False)
                 await msg.reply(
                     "↩️ Charge itu ternyata sudah di-refund di Telegram; "
                     "ledger diselaraskan dan entitlement dicabut.")
@@ -280,6 +285,9 @@ def register(ctx):
                 "Entitlement belum dicabut; cek log bot.")
             return
         ctx.db.mark_refunded(charge_id, now=int(ctx.now()))
+        if ctx.enforce_user_vip_access is not None:
+            await ctx.enforce_user_vip_access(
+                purchase["user_id"], permanent=False)
         await msg.reply(
             f"↩️ **Refund Selesai**\n{CARD_SEP}\n"
             f"▸ Pembeli : `{purchase['user_id']}`\n"

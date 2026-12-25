@@ -17,6 +17,7 @@ from ..parsing import CARD_SEP, PERMANENT_DELETE_ERRORS, md_escape
 from ..tokens import format_duration, hash_token, new_token
 from ..services.forcesub import required_now
 from ..services.payments import parse_payload, verify_purchase
+from ..services.vip import process_vip_maintenance
 from .broadcast import _report_broadcast_done
 
 log = logging.getLogger("muse-and-i")
@@ -105,10 +106,36 @@ async def process_cleanup_once(ctx) -> None:
         parsed = parse_payload(ctx, purchase["payload"] or "")
         try:
             if parsed[0] == "premium":
+                fallback = (parsed[2] if parsed[2] is not None
+                            else ctx.cfg.premium_days)
+                days = (purchase["premium_days"]
+                        if purchase["premium_days"] is not None else fallback)
                 ctx.db.fulfill_premium(
-                    purchase["charge_id"], purchase["user_id"],
-                    purchase["premium_days"] or ctx.cfg.premium_days,
+                    purchase["charge_id"], purchase["user_id"], days,
                     now=int(ctx.now()))
+            elif parsed[0] == "vip_all":
+                days = (purchase["premium_days"]
+                        if purchase["premium_days"] is not None else parsed[2])
+                ctx.db.fulfill_vip_purchase(
+                    purchase["charge_id"], purchase["user_id"], 0, days,
+                    now=int(ctx.now()))
+            elif parsed[0] == "vip_ch":
+                ch = ctx.db.get_vip_channel(parsed[1])
+                if not ch or not ch["active"]:
+                    ctx.db.set_purchase_status(
+                        purchase["charge_id"], "rejected",
+                        note="sweeper: channel VIP nonaktif")
+                    await ctx.alarm_owner(
+                        f"🚨 Sweeper menolak pembayaran pending channel VIP "
+                        f"`{parsed[1]}` dari user {purchase['user_id']}: "
+                        "channel nonaktif. Refund manual via "
+                        f"/refund `{purchase['charge_id']}`.")
+                    continue
+                days = (purchase["premium_days"]
+                        if purchase["premium_days"] is not None else parsed[3])
+                ctx.db.fulfill_vip_purchase(
+                    purchase["charge_id"], purchase["user_id"], parsed[1],
+                    days, now=int(ctx.now()))
             else:
                 link = ctx.db.get_link_by_id(parsed[1])
                 if not link or link["revoked"] or (
@@ -145,7 +172,7 @@ async def process_cleanup_once(ctx) -> None:
             await ctx.app.send_message(
                 purchase["user_id"],
                 "Pembayaranmu yang sempat tertunda sudah diproses. Silakan "
-                "buka ulang link-nya atau cek /premium.")
+                "buka ulang link-nya, cek /premium, atau buka /vip.")
         except Exception:
             log.warning("notifikasi sweeper ke user %s gagal",
                         purchase["user_id"])
@@ -153,6 +180,7 @@ async def process_cleanup_once(ctx) -> None:
             f"ℹ️ Sweeper memenuhi pembayaran tertunda user "
             f"{purchase['user_id']} (charge "
             f"`{purchase['charge_id']}`).")
+    await process_vip_maintenance(ctx)
     for bid in ctx.db.broadcasts_ready_to_finish():
         if ctx.db.finish_broadcast_if_done(bid, now=int(ctx.now())):
             await _report_broadcast_done(ctx, bid)
@@ -178,6 +206,10 @@ async def process_cleanup_once(ctx) -> None:
                           if exp < ctx.now()]
         for k in stale_checkout:
             ctx.pending_checkout.pop(k, None)
+        stale_vip_notify = [k for k, at in ctx.vip_decline_notified.items()
+                            if ctx.now() - at > 3600]
+        for k in stale_vip_notify:
+            ctx.vip_decline_notified.pop(k, None)
         ctx.db.prune_retention(now=int(ctx.now()))
         for orphan in pathlib.Path(ctx.workdir).glob("backup-*.db"):
             try:
@@ -297,7 +329,8 @@ async def _sync_bot_commands(ctx) -> None:
     user_cmds = [
         BotCommand("start", "Mulai bot"),
         BotCommand("catalog", "Lihat katalog koleksi"),
-        BotCommand("premium", "Paket Premium 7/15/30 hari"),
+        BotCommand("vip", "Channel Private VIP"),
+        BotCommand("premium", "Paket Premium & Alltime"),
         BotCommand("help", "Cara pakai"),
         BotCommand("ping", "Cek status bot"),
         BotCommand("cancel", "Batal input password"),
@@ -318,6 +351,10 @@ async def _sync_bot_commands(ctx) -> None:
     ]
     owner_cmds = [
         *admin_cmds,
+        BotCommand("vipadd", "Tambah channel private VIP"),
+        BotCommand("vipedit", "Ubah harga/info channel VIP"),
+        BotCommand("vipdel", "Nonaktifkan channel VIP"),
+        BotCommand("viplist", "Daftar channel VIP"),
         BotCommand("batch", "Bundle rentang post DB"),
         BotCommand("users", "Statistik user & penjualan"),
         BotCommand("broadcast", "Kirim pengumuman massal"),

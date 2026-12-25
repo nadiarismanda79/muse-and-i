@@ -8,7 +8,23 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from .schema import PARTIAL_DELIVERY_TTL_SECONDS
+from .schema import LIFETIME_UNTIL, PARTIAL_DELIVERY_TTL_SECONDS
+
+
+def _calc_expiry(existing: int, days: int, now: int) -> int:
+    if days == 0 or existing >= LIFETIME_UNTIL:
+        return LIFETIME_UNTIL
+    return max(existing, now) + days * 86400
+
+
+def _recompute_until(rows) -> int:
+    until = 0
+    for other in rows:
+        if other["premium_days"] == 0:
+            return LIFETIME_UNTIL
+        start = max(until, other["premium_from"] or other["at"] or 0)
+        until = start + other["premium_days"] * 86400
+    return until
 
 
 class PaymentsMixin:
@@ -43,7 +59,7 @@ class PaymentsMixin:
 
     def record_payment_received(self, charge_id, user_id, link_id, stars,
                                 currency, payload, provider_charge_id=None,
-                                premium_days=None):
+                                premium_days=None, vip_channel_id=None):
         """Ledger: catat SEMUA pembayaran masuk sebelum verifikasi.
 
         Return baris purchases (status apa pun yang sudah tercatat).
@@ -55,9 +71,11 @@ class PaymentsMixin:
                 self.conn.execute(
                     "INSERT INTO purchases(user_id,link_id,stars,charge_id,at,"
                     "status,currency,payload,provider_charge_id,"
-                    "premium_days) VALUES(?,?,?,?,?,'received',?,?,?,?)",
+                    "premium_days,vip_channel_id) "
+                    "VALUES(?,?,?,?,?,'received',?,?,?,?,?)",
                     (user_id, link_id, stars, charge_id, int(time.time()),
-                     currency, payload, provider_charge_id, premium_days))
+                     currency, payload, provider_charge_id, premium_days,
+                     vip_channel_id))
                 self.conn.commit()
             except sqlite3.IntegrityError:
                 self.conn.rollback()
@@ -99,21 +117,74 @@ class PaymentsMixin:
                     self.conn.commit()
                     return row["premium_until_after"], False
                 # Hari premium di-snapshot saat pembayaran diterima;
-                # argumen days hanya fallback untuk baris lama.
-                days = row["premium_days"] or days
+                # argumen days hanya fallback untuk baris lama (0 = alltime).
+                days = (row["premium_days"]
+                        if row["premium_days"] is not None else days)
+                cur_row = self.conn.execute(
+                    "SELECT premium_until FROM users WHERE user_id=?",
+                    (user_id,)).fetchone()
+                existing = int(cur_row[0] or 0) if cur_row else 0
+                until = _calc_expiry(existing, int(days), now)
                 self.conn.execute(
                     "INSERT INTO users(user_id,banned,joined_at,premium_until) "
                     "VALUES(?,0,?,?) ON CONFLICT(user_id) DO UPDATE SET "
-                    "premium_until=MAX(COALESCE(premium_until,0),?)+?",
-                    (user_id, now, now + days * 86400, now, days * 86400))
-                until = self.conn.execute(
-                    "SELECT premium_until FROM users WHERE user_id=?",
-                    (user_id,)).fetchone()[0]
+                    "premium_until=excluded.premium_until",
+                    (user_id, now, until))
                 self.conn.execute(
                     "UPDATE purchases SET status='fulfilled', fulfilled=1, "
                     "premium_until_after=?, premium_days=?, premium_from=? "
                     "WHERE charge_id=?",
-                    (until, days, now, charge_id))
+                    (until, int(days), now, charge_id))
+                self.conn.commit()
+                return until, True
+            except Exception:
+                self.conn.rollback()
+                raise
+
+    def fulfill_vip_purchase(self, charge_id, user_id, channel_id: int,
+                             days: int, now=None):
+        """Grant akses channel VIP (channel_id=0 untuk All-Access,
+        -100... untuk per-channel) + tandai fulfilled dalam satu transaksi.
+        Idempoten pada charge_id; days=0 berarti Alltime (selamanya)."""
+        now = int(now if now is not None else time.time())
+        channel_id = int(channel_id)
+        with self._lock:
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                row = self.conn.execute(
+                    "SELECT * FROM purchases WHERE charge_id=?",
+                    (charge_id,)).fetchone()
+                if row is None:
+                    raise ValueError(f"charge tidak tercatat: {charge_id}")
+                if row["user_id"] != user_id:
+                    raise ValueError("pembayaran milik user lain")
+                if row["status"] in ("refunded", "rejected"):
+                    raise ValueError(
+                        f"pembayaran berstatus {row['status']}, "
+                        "tidak bisa dipenuhi")
+                if row["premium_until_after"]:
+                    self.conn.commit()
+                    return row["premium_until_after"], False
+                days = (row["premium_days"]
+                        if row["premium_days"] is not None else days)
+                cur_row = self.conn.execute(
+                    "SELECT expires_at FROM vip_access "
+                    "WHERE user_id=? AND channel_id=?",
+                    (user_id, channel_id)).fetchone()
+                existing = int(cur_row[0] or 0) if cur_row else 0
+                until = _calc_expiry(existing, int(days), now)
+                self.conn.execute(
+                    "INSERT INTO vip_access(user_id,channel_id,expires_at,"
+                    "updated_at) VALUES(?,?,?,?) "
+                    "ON CONFLICT(user_id,channel_id) DO UPDATE SET "
+                    "expires_at=excluded.expires_at, "
+                    "updated_at=excluded.updated_at",
+                    (user_id, channel_id, until, now))
+                self.conn.execute(
+                    "UPDATE purchases SET status='fulfilled', fulfilled=1, "
+                    "premium_until_after=?, premium_days=?, premium_from=?, "
+                    "vip_channel_id=? WHERE charge_id=?",
+                    (until, int(days), now, channel_id, charge_id))
                 self.conn.commit()
                 return until, True
             except Exception:
@@ -228,8 +299,16 @@ class PaymentsMixin:
     def pending_premium_purchase(self, user_id):
         return self._one(
             "SELECT * FROM purchases WHERE user_id=? AND link_id IS NULL "
+            "AND vip_channel_id IS NULL "
             "AND status IN ('received','pending') ORDER BY id DESC LIMIT 1",
             (user_id,))
+
+    def pending_vip_purchase(self, user_id, channel_id: int):
+        return self._one(
+            "SELECT * FROM purchases WHERE user_id=? AND link_id IS NULL "
+            "AND vip_channel_id=? AND status IN ('received','pending') "
+            "ORDER BY id DESC LIMIT 1",
+            (user_id, int(channel_id)))
 
     def bound_link_for_purchase(self, user_id, link_id):
         row = self._one(
@@ -261,21 +340,43 @@ class PaymentsMixin:
                 self.conn.execute(
                     "UPDATE purchases SET status='refunded', fulfilled=0 "
                     "WHERE charge_id=?", (charge_id,))
-                if row["premium_days"]:
+                if row["vip_channel_id"] is not None:
+                    # Hitung ulang akses channel VIP (per-channel atau
+                    # all-access id=0) dari pembelian lain yang masih aktif.
+                    others = self.conn.execute(
+                        "SELECT premium_from, premium_days, at "
+                        "FROM purchases WHERE user_id=? "
+                        "AND vip_channel_id=? AND status='fulfilled' "
+                        "AND premium_days IS NOT NULL ORDER BY at, id",
+                        (row["user_id"], row["vip_channel_id"])).fetchall()
+                    until = _recompute_until(others)
+                    if until:
+                        self.conn.execute(
+                            "INSERT INTO vip_access(user_id,channel_id,"
+                            "expires_at,updated_at) VALUES(?,?,?,?) "
+                            "ON CONFLICT(user_id,channel_id) DO UPDATE SET "
+                            "expires_at=excluded.expires_at, "
+                            "updated_at=excluded.updated_at",
+                            (row["user_id"], row["vip_channel_id"],
+                             until, now))
+                    else:
+                        self.conn.execute(
+                            "DELETE FROM vip_access WHERE user_id=? "
+                            "AND channel_id=?",
+                            (row["user_id"], row["vip_channel_id"]))
+                elif row["link_id"] is None and row["premium_days"] is not None:
                     # Hitung ulang premium dari pembelian premium lain
                     # yang masih fulfilled: refund pembelian lama tidak
                     # boleh memotong premium baru yang sah.
-                    until = 0
-                    for other in self.conn.execute(
-                            "SELECT premium_from, premium_days, at "
-                            "FROM purchases WHERE user_id=? "
-                            "AND status='fulfilled' "
-                            "AND premium_days IS NOT NULL "
-                            "AND link_id IS NULL ORDER BY at, id",
-                            (row["user_id"],)):
-                        start = max(until, other["premium_from"]
-                                    or other["at"] or 0)
-                        until = start + other["premium_days"] * 86400
+                    others = self.conn.execute(
+                        "SELECT premium_from, premium_days, at "
+                        "FROM purchases WHERE user_id=? "
+                        "AND status='fulfilled' "
+                        "AND premium_days IS NOT NULL "
+                        "AND link_id IS NULL AND vip_channel_id IS NULL "
+                        "ORDER BY at, id",
+                        (row["user_id"],)).fetchall()
+                    until = _recompute_until(others)
                     self.conn.execute(
                         "UPDATE users SET premium_until=? WHERE user_id=?",
                         (until or None, row["user_id"]))

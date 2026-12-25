@@ -44,6 +44,8 @@ class BotContext:
         self.pending_fsub: dict[tuple[int, int], tuple[str, bool, float]] = {}
         # Sesi checkout VIP 2 lapis (in-memory, TTL 30 menit): (basis, expires_at).
         self.pending_checkout: dict[tuple[int, int], tuple[str, float]] = {}
+        # Throttle notifikasi DM untuk join request VIP yang ditolak (10 menit).
+        self.vip_decline_notified: dict[tuple[int, int], float] = {}
         # Lock per (link, user): klik konkuren tidak boleh mengirim dobel
         # dengan satu potongan kuota (reservasi kedua berstatus resume).
         self.delivery_locks: dict[tuple[int, int], asyncio.Lock] = {}
@@ -73,6 +75,8 @@ class BotContext:
         self.send_link_invoice = None
         self.fulfill_purchase_row = None
         self.show_catalog = None
+        self.enforce_user_vip_access = None
+        self.show_vip_menu = None
 
     # -- pembungkus handler: tidak ada kegagalan senyap -------------------
     async def alarm_owner(self, text: str, key: str | None = None,

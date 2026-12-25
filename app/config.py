@@ -24,7 +24,8 @@ KNOWN_ENV_VARS = {
     "ADS_ENABLED", "ADS_COUNT", "ADS_LINKS", "ADS_BUTTON_TEXT",
     "NOTIFY_DOWNLOADS", "EXPIRY_REMINDER_HOURS", "QR_ENABLED",
     "PREMIUM_PRICE_STARS", "PREMIUM_DAYS", "PREMIUM_PLANS",
-    "PREMIUM_INCLUDES_PAID_LINKS",
+    "PREMIUM_INCLUDES_PAID_LINKS", "PREMIUM_INCLUDES_VIP_CHANNELS",
+    "VIP_ALL_ACCESS_PLANS", "VIP_EXPIRY_REMINDER_HOURS",
     "DATABASE_PATH", "EVENTS_RETENTION_DAYS", "START_MESSAGE",
     "FORCE_SUB_MESSAGE",
 }
@@ -36,7 +37,7 @@ KNOWN_ENV_VARS = {
 # bot menolak start. Typo di file .env tetap tertangkap penuh lewat
 # pemeriksaan semua key .env terhadap KNOWN_ENV_VARS di from_env().
 KNOWN_ENV_PREFIXES = (
-    "FORCE_SUB_", "ADS_", "PREMIUM_", "VIDEO_", "AUTO_DELETE_",
+    "FORCE_SUB_", "ADS_", "PREMIUM_", "VIP_", "VIDEO_", "AUTO_DELETE_",
     "DEFAULT_LINK_", "EXPIRY_", "EVENTS_", "NOTIFY_", "QR_",
     "PROTECT_",
 )
@@ -129,35 +130,12 @@ def _invite_links(name: str, raw: str) -> dict[int, str]:
 
 
 def _premium_plans(name: str, raw: str) -> list[tuple[int, int]]:
-    """Format: 7:35,15:65,30:100 -> [(7, 35), (15, 65), (30, 100)]"""
-    seen_days: set[int] = set()
-    plans: list[tuple[int, int]] = []
-    for part in (raw or "").replace(";", ",").split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if ":" not in part:
-            _fail(name, f"format salah {part!r} (contoh: 7:35,15:65,30:100)")
-        days_raw, stars_raw = part.split(":", 1)
-        try:
-            days = int(days_raw.strip())
-            stars = int(stars_raw.strip())
-        except ValueError:
-            _fail(name, f"hari/harga harus angka pada {part!r} "
-                        "(contoh: 7:35,15:65,30:100)")
-        if not 1 <= days <= 3650:
-            _fail(name, f"durasi hari harus antara 1 dan 3650, bukan {days}")
-        if not 1 <= stars <= 1_000_000:
-            _fail(name, f"harga Stars harus antara 1 dan 1000000, "
-                        f"bukan {stars}")
-        if days in seen_days:
-            _fail(name, f"durasi {days} hari ditulis dua kali")
-        seen_days.add(days)
-        plans.append((days, stars))
-    if not plans:
-        _fail(name, "minimal harus ada 1 paket (contoh: 7:35,15:65,30:100)")
-    plans.sort(key=lambda p: p[0])
-    return plans
+    """Format: 7:35,15:65,30:100,alltime:350 -> [(7,35),(15,65),(30,100),(0,350)]."""
+    from .parsing import parse_plans_spec
+    try:
+        return parse_plans_spec(raw, allow_alltime=True)
+    except ValueError as e:
+        _fail(name, str(e))
 
 
 @dataclass
@@ -220,6 +198,9 @@ class Config:
     premium_days: int = 30
     premium_plans: list[tuple[int, int]] = field(default_factory=list)
     premium_includes_paid_links: bool = True
+    premium_includes_vip_channels: bool = True
+    vip_all_access_plans: list[tuple[int, int]] = field(default_factory=list)
+    vip_expiry_reminder_hours: float = 24
 
     @property
     def effective_premium_plans(self) -> list[tuple[int, int]]:
@@ -410,6 +391,14 @@ class Config:
         else:
             premium_plans = []
 
+        raw_vip_plans = os.getenv("VIP_ALL_ACCESS_PLANS")
+        if raw_vip_plans is not None:
+            vip_all_access_plans = (
+                _premium_plans("VIP_ALL_ACCESS_PLANS", raw_vip_plans)
+                if raw_vip_plans.strip() else [])
+        else:
+            vip_all_access_plans = [(7, 50), (15, 90), (30, 140), (0, 350)]
+
         return cls(
             api_id=_int("API_ID", "0", 1, 2**63 - 1),
             api_hash=os.environ["API_HASH"].strip(),
@@ -455,4 +444,10 @@ class Config:
             premium_includes_paid_links=_bool(
                 "PREMIUM_INCLUDES_PAID_LINKS",
                 os.getenv("PREMIUM_INCLUDES_PAID_LINKS"), True),
+            premium_includes_vip_channels=_bool(
+                "PREMIUM_INCLUDES_VIP_CHANNELS",
+                os.getenv("PREMIUM_INCLUDES_VIP_CHANNELS"), True),
+            vip_all_access_plans=vip_all_access_plans,
+            vip_expiry_reminder_hours=_float(
+                "VIP_EXPIRY_REMINDER_HOURS", "24", 0, 720),
         )

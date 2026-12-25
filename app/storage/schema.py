@@ -2,16 +2,23 @@
 
 Skema berversi (tabel meta); database lama dimigrasi di tempat saat
 start, dan migrasi pengubah perilaku hanya jalan saat naik versi.
-SCHEMA_VERSION tetap 5 pada refactoring ini.
+SCHEMA_VERSION v6 menambahkan channel private VIP hybrid + alltime.
 """
 from __future__ import annotations
 
 
 # Batas hidup retry pengiriman parsial: lewat ini reservasi partial
 # dianggap selesai (pembeli boleh beli ulang, baris dibersihkan prune).
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 PARTIAL_DELIVERY_TTL_SECONDS = 7 * 86400
+
+# Sentinel masa aktif selamanya (alltime/lifetime) di SQLite.
+LIFETIME_UNTIL = 9_999_999_999
+
+
+def is_lifetime(ts) -> bool:
+    return bool(ts is not None and int(ts) >= LIFETIME_UNTIL)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -19,7 +26,8 @@ CREATE TABLE IF NOT EXISTS users(
   user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
   banned INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL,
   blocked INTEGER NOT NULL DEFAULT 0, premium_until INTEGER,
-  started_bot INTEGER NOT NULL DEFAULT 0, banned_by INTEGER);
+  started_bot INTEGER NOT NULL DEFAULT 0, banned_by INTEGER,
+  premium_reminded_until INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS links(
   id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT UNIQUE NOT NULL,
   created_by INTEGER NOT NULL, created_at INTEGER NOT NULL,
@@ -52,7 +60,7 @@ CREATE TABLE IF NOT EXISTS purchases(
   status TEXT NOT NULL DEFAULT 'pending', bound_link_id INTEGER,
   premium_until_after INTEGER, premium_days INTEGER,
   currency TEXT, payload TEXT, provider_charge_id TEXT, note TEXT,
-  premium_from INTEGER);
+  premium_from INTEGER, vip_channel_id INTEGER);
 CREATE TABLE IF NOT EXISTS broadcasts(
   id INTEGER PRIMARY KEY AUTOINCREMENT, created_by INTEGER NOT NULL,
   kind TEXT NOT NULL, text TEXT, source_chat_id INTEGER,
@@ -84,6 +92,20 @@ CREATE TABLE IF NOT EXISTS broadcast_recipients(
   user_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
   attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0,
   last_error TEXT, PRIMARY KEY(broadcast_id, user_id));
+CREATE TABLE IF NOT EXISTS vip_channels(
+  channel_id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+  plans TEXT NOT NULL, invite_link TEXT, active INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER NOT NULL, created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS vip_access(
+  user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id, channel_id));
+CREATE TABLE IF NOT EXISTS vip_members(
+  channel_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'member', joined_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, reminded_until INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(channel_id, user_id));
 """
 
 # Kolom yang mungkin belum ada di database lama: (tabel, kolom, definisi)
@@ -92,6 +114,7 @@ _MIGRATION_COLUMNS = [
     ("users", "premium_until", "INTEGER"),
     ("users", "started_bot", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "banned_by", "INTEGER"),
+    ("users", "premium_reminded_until", "INTEGER NOT NULL DEFAULT 0"),
     ("links", "alias", "TEXT"),
     ("links", "public", "INTEGER NOT NULL DEFAULT 0"),
     ("links", "category", "TEXT"),
@@ -118,6 +141,7 @@ _MIGRATION_COLUMNS = [
     ("purchases", "provider_charge_id", "TEXT"),
     ("purchases", "note", "TEXT"),
     ("purchases", "premium_from", "INTEGER"),
+    ("purchases", "vip_channel_id", "INTEGER"),
     ("broadcasts", "cancelled_at", "INTEGER"),
     ("broadcasts", "sent_count", "INTEGER"),
     ("broadcasts", "failed_count", "INTEGER"),
@@ -138,6 +162,11 @@ CREATE INDEX IF NOT EXISTS idx_guesses_link ON password_guesses(link_id, at);
 CREATE INDEX IF NOT EXISTS idx_guesses_user ON password_guesses(user_id, at);
 CREATE INDEX IF NOT EXISTS idx_purchases_status ON purchases(status, at);
 CREATE INDEX IF NOT EXISTS idx_processed_at ON processed_updates(at);
+CREATE INDEX IF NOT EXISTS idx_vip_access_exp ON vip_access(expires_at);
+CREATE INDEX IF NOT EXISTS idx_vip_members_status
+  ON vip_members(status, channel_id);
+CREATE INDEX IF NOT EXISTS idx_purchases_vip
+  ON purchases(user_id, vip_channel_id, status);
 """
 
 

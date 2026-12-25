@@ -14,7 +14,8 @@ from pyrogram import ContinuePropagation, StopPropagation, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import __version__
-from ..parsing import ALL_COMMANDS, CARD_SEP, STARTED, help_text_for, user_mention
+from ..parsing import (ALL_COMMANDS, CARD_SEP, STARTED, format_expiry_date,
+                       help_text_for, user_mention)
 from ..services.delivery import handle_token, open_link
 from ..services.forcesub import force_sub_markup, force_sub_ok
 from ..tokens import format_duration, verify_password
@@ -52,7 +53,9 @@ def register(ctx):
                                       callback_data="open_catalog"),
                  InlineKeyboardButton("⭐ Paket Premium",
                                       callback_data="buy_premium")],
-                [InlineKeyboardButton("📖 Cara Pakai", callback_data="help")]]))
+                [InlineKeyboardButton("🔒 Channel VIP",
+                                      callback_data="vip_menu"),
+                 InlineKeyboardButton("📖 Cara Pakai", callback_data="help")]]))
 
     @ctx.on_callback(filters.regex("^open_catalog$"))
     async def open_catalog_button(_, query):
@@ -204,9 +207,7 @@ def register(ctx):
         uid = msg.from_user.id
         if ctx.db.is_premium(uid, now=int(ctx.now())):
             until = ctx.db.premium_until(uid)
-            status_text = (
-                "⭐ Premium (s/d `"
-                + time.strftime("%d %b %Y", time.localtime(until)) + "`)")
+            status_text = f"⭐ Premium (s/d `{format_expiry_date(until)}`)"
             footer = "Status akun Premium aktif."
         elif ctx.is_admin(uid):
             status_text = "🛠️ Admin"

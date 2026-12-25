@@ -14,12 +14,14 @@ import time
 from pyrogram.types import InlineKeyboardButton, Message
 
 from .config import Config
+from .storage.schema import is_lifetime
 from .tokens import format_duration, parse_duration
 
 log = logging.getLogger("muse-and-i")
 STARTED = time.time()
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 CARD_SEP = "────────────────────"
+ALLTIME_ALIASES = {"alltime", "lifetime", "forever", "selamanya"}
 
 
 RESERVED_ALIASES = {"catalog", "katalog"}
@@ -42,11 +44,157 @@ ADMIN_COMMANDS = [
     "menu", "backup", "export", "genlink", "batch", "links", "revoke",
     "extend", "stats", "users", "ban", "unban", "broadcast", "search",
     "publish", "unpublish", "resetfsub", "refund", "cancelbroadcast",
+    "vipadd", "vipedit", "vipdel", "viplist",
 ]
 
 
-ALL_COMMANDS = ["start", "help", "ping", "premium", "catalog", "katalog",
-                "cancel", *ADMIN_COMMANDS]
+ALL_COMMANDS = ["start", "help", "ping", "premium", "vip", "catalog",
+                "katalog", "cancel", *ADMIN_COMMANDS]
+
+
+def parse_plans_spec(raw: str, allow_alltime: bool = True
+                     ) -> list[tuple[int, int]]:
+    """Parse '7:35,15:65,30:100,alltime:350' -> [(7,35),(15,65),(30,100),(0,350)].
+    Angka '0' mentah tetap ditolak; gunakan kata 'alltime' untuk selamanya."""
+    seen_days: set[int] = set()
+    plans: list[tuple[int, int]] = []
+    for part in (raw or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            raise ValueError(
+                f"Format paket salah {part!r} "
+                "(contoh: 7:35,15:65,30:100,alltime:350)")
+        days_raw, stars_raw = part.split(":", 1)
+        days_str = days_raw.strip().lower()
+        if allow_alltime and days_str in ALLTIME_ALIASES:
+            days = 0
+        else:
+            try:
+                days = int(days_str)
+            except ValueError:
+                raise ValueError(
+                    f"Durasi/harga harus angka atau 'alltime' pada {part!r} "
+                    "(contoh: 7:35,15:65,30:100,alltime:350)")
+            if not 1 <= days <= 3650:
+                raise ValueError(
+                    f"Durasi hari harus antara 1 dan 3650 "
+                    f"(atau 'alltime'), bukan {days}")
+        try:
+            stars = int(stars_raw.strip())
+        except ValueError:
+            raise ValueError(f"Harga Stars harus angka pada {part!r}")
+        if not 1 <= stars <= 1_000_000:
+            raise ValueError(
+                f"Harga Stars harus antara 1 dan 1000000, bukan {stars}")
+        if days in seen_days:
+            label = "alltime" if days == 0 else f"{days} hari"
+            raise ValueError(f"Durasi {label} ditulis dua kali")
+        seen_days.add(days)
+        plans.append((days, stars))
+    if not plans:
+        raise ValueError(
+            "Minimal harus ada 1 paket "
+            "(contoh: 7:35,15:65,30:100,alltime:350)")
+    plans.sort(key=lambda p: (1 if p[0] == 0 else 0, p[0]))
+    return plans
+
+
+def serialize_plans(plans: list[tuple[int, int]]) -> str:
+    return ",".join(
+        f"{'alltime' if days == 0 else days}:{price}"
+        for days, price in plans)
+
+
+def format_plan_duration(days: int) -> str:
+    return "Selamanya (Alltime)" if int(days) == 0 else f"{int(days)} Hari"
+
+
+def format_plan_short(days: int) -> str:
+    return "Alltime" if int(days) == 0 else f"{int(days)} Hari"
+
+
+def format_expiry_date(ts: int) -> str:
+    if is_lifetime(ts):
+        return "Selamanya (Alltime)"
+    return time.strftime("%d %b %Y", time.localtime(int(ts)))
+
+
+def parse_vip_channel_options(args: list[str],
+                              require_plan: bool = True) -> dict:
+    """Parse opsi /vipadd & /vipedit (ketat/fail-closed):
+    --plans 7:20,30:50,alltime:150  atau  --price 50 --days 30|alltime
+    --name "Nama Channel" --desc "Deskripsi singkat"."""
+    opts: dict = {"plans": None, "price": None, "days": None,
+                  "name": None, "desc": None}
+    value_opts = ("--plans", "--price", "--days", "--name", "--desc")
+    seen: set[str] = set()
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a not in value_opts:
+            raise ValueError(f"Opsi tidak dikenal: {a}")
+        if a in seen:
+            raise ValueError(f"Opsi {a} ditulis dua kali; tulis sekali saja.")
+        if i + 1 >= len(args):
+            raise ValueError(f"Opsi {a} butuh nilai.")
+        value = args[i + 1]
+        if value.startswith("--"):
+            raise ValueError(
+                f"Nilai {a} terlihat seperti opsi lain ({value!r}).")
+        seen.add(a)
+        i += 1
+        key = a[2:]
+        if key == "plans":
+            opts["plans"] = parse_plans_spec(value, allow_alltime=True)
+        elif key == "price":
+            try:
+                price = int(value)
+            except ValueError:
+                raise ValueError(f"--price harus angka, bukan {value!r}")
+            if not 1 <= price <= 1_000_000:
+                raise ValueError("--price harus antara 1 dan 1000000.")
+            opts["price"] = price
+        elif key == "days":
+            v = value.strip().lower()
+            if v in ALLTIME_ALIASES:
+                opts["days"] = 0
+            else:
+                try:
+                    days = int(v)
+                except ValueError:
+                    raise ValueError(
+                        f"--days harus angka atau 'alltime', bukan {value!r}")
+                if not 1 <= days <= 3650:
+                    raise ValueError(
+                        "--days harus antara 1 dan 3650 (atau 'alltime').")
+                opts["days"] = days
+        elif key == "name":
+            name = " ".join(value.split()).strip()
+            if not name or len(name) > 64:
+                raise ValueError("--name wajib 1-64 karakter.")
+            opts["name"] = name
+        elif key == "desc":
+            desc = " ".join(value.split()).strip()
+            if len(desc) > 200:
+                raise ValueError("--desc maksimal 200 karakter.")
+            opts["desc"] = desc
+        i += 1
+    if opts["plans"] is not None and (
+            opts["price"] is not None or opts["days"] is not None):
+        raise ValueError(
+            "Pilih salah satu: --plans ATAU pasangan --price + --days.")
+    if opts["price"] is not None or opts["days"] is not None:
+        if opts["price"] is None or opts["days"] is None:
+            raise ValueError(
+                "--price dan --days harus diisi bersamaan.")
+        opts["plans"] = [(opts["days"], opts["price"])]
+    if require_plan and opts["plans"] is None:
+        raise ValueError(
+            "Isi harga dengan --plans 7:20,30:50,alltime:150 "
+            "atau --price 50 --days 30 (boleh --days alltime).")
+    return opts
 
 
 def parse_options(args: list[str]) -> dict:
@@ -298,8 +446,9 @@ USER_HELP_TEXT = f"""📖 **Panduan Singkat**
 {CARD_SEP}
 ▸ Buka Konten : Klik link yang dibagikan, ikuti verifikasi, file langsung dikirim.
 ▸ Katalog     : Ketik /catalog untuk melihat koleksi & daftar terlaris.
+▸ Channel VIP : Ketik /vip untuk melihat & mengakses channel private VIP.
 ▸ Cari Cepat  : Ketik `@bot kata_kunci` di chat mana pun.
-▸ Premium     : Ketik /premium (7, 15, atau 30 hari via Stars){{paid_perk}}.
+▸ Premium     : Ketik /premium (bebas pilih durasi atau Alltime via Stars){{paid_perk}}.
 ▸ Lainnya     : /ping (cek status) · /cancel (batal input password).
 {CARD_SEP}
 Gunakan tombol di bawah untuk akses cepat."""
@@ -342,6 +491,7 @@ HELP_TEXT = f"""📖 **Panduan Owner & Admin**
 ▸ /help — panduan ini
 ▸ /ping — cek status & koneksi bot
 ▸ /premium — beli/perpanjang Premium (Telegram Stars)
+▸ /vip — daftar & akses channel private VIP
 ▸ /catalog — jelajahi katalog per kategori (juga /katalog)
 ▸ Inline: ketik `@bot kata_kunci` di chat mana pun untuk mencari katalog
 ▸ /cancel — batalkan prompt password yang sedang aktif
@@ -363,6 +513,10 @@ HELP_TEXT = f"""📖 **Panduan Owner & Admin**
 ▸ /ban · /unban — `/ban <user_id>` (admin non-owner: hanya user biasa, dan hanya mencabut ban buatanmu sendiri)
 
 **Owner saja**
+▸ /vipadd — `/vipadd <channel_id> --plans 7:20,30:50,alltime:150 --name "Nama" --desc "Info"`
+▸ /vipedit — `/vipedit <channel_id> [--plans ...] [--name ...] [--desc ...]`
+▸ /vipdel — `/vipdel <channel_id>` nonaktifkan & cabut invite link VIP
+▸ /viplist — daftar semua channel VIP & jumlah member aktif
 ▸ /batch — `/batch <id_awal> <id_akhir> [opsi sama seperti /genlink]`
 ▸ /broadcast — reply pesan atau `/broadcast teks` (antrean persisten)
 ▸ /cancelbroadcast — `/cancelbroadcast <id>`

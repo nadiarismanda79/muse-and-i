@@ -20,12 +20,14 @@ from .handlers import admin as admin_handlers
 from .handlers import catalog as catalog_handlers
 from .handlers import links as links_handlers
 from .handlers import user as user_handlers
+from .handlers import vip as vip_handlers
 from .parsing import (ADMIN_COMMANDS, ADMIN_HELP_TEXT, ALL_COMMANDS,
                       CARD_SEP, HELP_TEXT, USER_HELP_TEXT, access_buttons,
                       format_recent_links, format_search_results, format_stats,
                       help_text_for, is_video, md_escape, media_info,
                       parse_options, split_command_args)
 from .services import delivery, payments
+from .services import vip as vip_service
 from .services.forcesub import force_sub_ok
 from .workers import broadcast as broadcast_worker_module
 from .workers import maintenance
@@ -69,6 +71,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     ctx.send_link_checkout = partial(payments.send_link_checkout, ctx)
     ctx.send_link_invoice = partial(payments.send_link_invoice, ctx)
     ctx.fulfill_purchase_row = partial(payments.fulfill_purchase_row, ctx)
+    ctx.enforce_user_vip_access = partial(
+        vip_service.enforce_user_vip_access, ctx)
     app._db = db
     app._handlers = ctx.handlers
     app._mutating_handlers = ctx.mutating_handlers
@@ -77,6 +81,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     # password_reply tetap group=-1 di user.register.
     payments.register(ctx)
     catalog_handlers.register(ctx)
+    vip_handlers.register(ctx)
     admin_handlers.register(ctx)
     user_handlers.register(ctx)
     broadcast_worker_module.register(ctx)
@@ -95,4 +100,6 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     app._open_link = partial(delivery.open_link, ctx)
     app._authorize = partial(delivery.authorize, ctx)
     app._force_sub_ok = partial(force_sub_ok, ctx)
+    app._process_vip_maintenance = partial(
+        vip_service.process_vip_maintenance, ctx)
     return app

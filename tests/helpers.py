@@ -96,6 +96,11 @@ if HAS_PYROGRAM:
         async def answer(self, *args, **kwargs):
             self.answers.append((args, kwargs))
 
+    class FakeJoinRequest:
+        def __init__(self, chat_id, user):
+            self.chat = types.SimpleNamespace(id=chat_id)
+            self.from_user = user
+
     class FakeClient:
         def __init__(self, *args, **kwargs):
             self.kwargs = kwargs
@@ -109,6 +114,15 @@ if HAS_PYROGRAM:
             self.copy_failures = {}  # message_id -> exception (sekali)
             self.delete_error = None
             self.history = []
+            self.private_channels = {-1001}
+            self.bot_privileges = types.SimpleNamespace(
+                can_invite_users=True, can_restrict_members=True)
+            self.invite_links = []
+            self.revoked_invites = []
+            self.approved_joins = []
+            self.declined_joins = []
+            self.banned_members = []
+            self.unbanned_members = []
 
         def on_message(self, filter_=None, group=0):
             def decorator(func):
@@ -116,6 +130,11 @@ if HAS_PYROGRAM:
             return decorator
 
         def on_callback_query(self, filter_=None):
+            def decorator(func):
+                return func
+            return decorator
+
+        def on_chat_join_request(self, filter_=None):
             def decorator(func):
                 return func
             return decorator
@@ -128,21 +147,50 @@ if HAS_PYROGRAM:
 
         async def get_chat(self, chat_id):
             from pyrogram.enums import ChatType
+            is_private = (chat_id in self.private_channels
+                          or str(chat_id).startswith("-1009"))
             return types.SimpleNamespace(
                 id=chat_id, title=f"Channel {chat_id}", type=ChatType.CHANNEL,
-                # DB channel (-1001) privat; force-sub punya username.
-                username=None if chat_id == -1001
-                else f"chan{abs(chat_id)}")
+                # DB channel (-1001) & VIP (-1009*) privat; force-sub publik.
+                username=None if is_private else f"chan{abs(chat_id)}")
 
         async def get_chat_member(self, chat_id, user_id):
             if user_id == 999:
                 return types.SimpleNamespace(
-                    status=ChatMemberStatus.ADMINISTRATOR, is_member=True)
+                    status=ChatMemberStatus.ADMINISTRATOR, is_member=True,
+                    privileges=self.bot_privileges)
             joined = self.joined.get(user_id)
             if joined is not None and chat_id not in joined:
                 raise UserNotParticipant()
             return types.SimpleNamespace(
                 status=ChatMemberStatus.MEMBER, is_member=True)
+
+        async def create_chat_invite_link(self, chat_id, name=None,
+                                          creates_join_request=None, **kwargs):
+            url = f"https://t.me/+vip{abs(chat_id)}_{len(self.invite_links) + 1}"
+            self.invite_links.append((chat_id, url, name, creates_join_request))
+            return types.SimpleNamespace(
+                invite_link=url, creates_join_request=creates_join_request)
+
+        async def revoke_chat_invite_link(self, chat_id, invite_link):
+            self.revoked_invites.append((chat_id, invite_link))
+            return types.SimpleNamespace(invite_link=invite_link)
+
+        async def approve_chat_join_request(self, chat_id, user_id):
+            self.approved_joins.append((chat_id, user_id))
+            return True
+
+        async def decline_chat_join_request(self, chat_id, user_id):
+            self.declined_joins.append((chat_id, user_id))
+            return True
+
+        async def ban_chat_member(self, chat_id, user_id, **kwargs):
+            self.banned_members.append((chat_id, user_id))
+            return True
+
+        async def unban_chat_member(self, chat_id, user_id):
+            self.unbanned_members.append((chat_id, user_id))
+            return True
 
         async def send_message(self, chat_id, text, **kwargs):
             self.sent.append((chat_id, text))
