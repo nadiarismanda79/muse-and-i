@@ -25,7 +25,7 @@ CARD_SEP = "────────────────────"
 ALLTIME_ALIASES = {"alltime", "lifetime", "forever", "selamanya"}
 
 
-RESERVED_ALIASES = {"catalog", "katalog"}
+RESERVED_ALIASES = {"catalog", "katalog", "premium", "vip"}
 
 
 PAGE_SIZE = 20
@@ -46,6 +46,7 @@ ADMIN_COMMANDS = [
     "extend", "stats", "users", "ban", "unban", "broadcast", "search",
     "publish", "unpublish", "resetfsub", "refund", "cancelbroadcast",
     "vipadd", "vipedit", "vipdel", "viplist",
+    "coveradd", "coverlist", "coverdel",
 ]
 
 
@@ -208,10 +209,11 @@ def parse_options(args: list[str]) -> dict:
     """
     opts = {"expires": None, "max": None, "password": None, "once": False,
             "force": False, "label": None, "alias": None, "price": None,
-            "category": None, "tags": None, "public": False}
+            "category": None, "tags": None, "public": False,
+            "share": False, "noshare": False}
     value_opts = ("--expires", "--max", "--password", "--label", "--alias",
                   "--price", "--category", "--tags")
-    flag_opts = ("--once", "--force", "--public")
+    flag_opts = ("--once", "--force", "--public", "--share", "--noshare")
     seen: set[str] = set()
     i = 0
     while i < len(args):
@@ -250,6 +252,9 @@ def parse_options(args: list[str]) -> dict:
         i += 1
     if opts["once"] and "--max" in seen:
         raise ValueError("--once dan --max tidak bisa dipakai bersamaan; "
+                         "pilih salah satu.")
+    if opts["share"] and opts["noshare"]:
+        raise ValueError("--share dan --noshare tidak bisa dipakai bersamaan; "
                          "pilih salah satu.")
     if opts["expires"]:
         parse_duration(opts["expires"])  # validasi; ValueError diteruskan
@@ -603,9 +608,10 @@ ADMIN_HELP_TEXT = f"""**Panduan Admin**
 **Admin**
 ▸ Kirim/forward file atau album ke bot → otomatis dibuatkan link
 ▸ /menu — panel admin (tombol)
-▸ /genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force`
+▸ /genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force --share|--noshare`
   · `--public` wajib agar tampil di katalog; `--category/--tags` hanya metadata
   · `--price` menjual via Stars; `--max` = kuota unduh per pembeli
+  · `--share` / `--noshare` mengatur auto-share link ke channel promo
   · `--password` minimal 6 karakter dan tidak boleh berbentuk perintah bot; 20 tebakan salah/10 menit mengunci link 30 menit
   · admin non-owner hanya mengelola link buatannya sendiri
 ▸ /links — 10 link terakhir + statistik unduh (milik sendiri)
@@ -634,9 +640,10 @@ HELP_TEXT = f"""**Panduan Owner & Admin**
 **Admin**
 ▸ Kirim/forward file atau album ke bot → otomatis dibuatkan link
 ▸ /menu — panel admin (tombol)
-▸ /genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force`
+▸ /genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force --share|--noshare`
   · `--public` wajib agar tampil di katalog; `--category/--tags` hanya metadata
   · `--price` menjual via Stars; `--max` = kuota unduh per pembeli
+  · `--share` / `--noshare` mengatur auto-share link ke channel promo
   · `--password` minimal 6 karakter dan tidak boleh berbentuk perintah bot; 20 tebakan salah/10 menit mengunci link 30 menit
   · admin non-owner hanya mengelola link buatannya sendiri
 ▸ /links — 10 link terakhir + statistik unduh (admin non-owner: milik sendiri)
@@ -652,6 +659,7 @@ HELP_TEXT = f"""**Panduan Owner & Admin**
 ▸ /vipedit — `/vipedit <channel_id> [--plans ...] [--name ...] [--desc ...]`
 ▸ /vipdel — `/vipdel <channel_id>` nonaktifkan & cabut invite link VIP
 ▸ /viplist — daftar semua channel VIP & jumlah member aktif
+▸ /coveradd · /coverlist · /coverdel — kelola gambar cover promo di database
 ▸ /batch — `/batch <id_awal> <id_akhir> [opsi sama seperti /genlink]`
 ▸ /broadcast — reply pesan atau `/broadcast teks` (antrean persisten)
 ▸ /cancelbroadcast — `/cancelbroadcast <id>`

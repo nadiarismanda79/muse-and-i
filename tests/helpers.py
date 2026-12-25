@@ -54,6 +54,7 @@ if HAS_PYROGRAM:
             self.replies = []
             self.documents = []
             self.photos = []
+            self.photo_kwargs = []
             self.edits = []
             self.markup_edits = []
             self.deleted = False
@@ -68,6 +69,7 @@ if HAS_PYROGRAM:
 
         async def reply_photo(self, photo, caption=None, **kwargs):
             self.photos.append((photo, caption))
+            self.photo_kwargs.append(kwargs)
             return FakeMessage(self.from_user, chat_id=self.chat.id)
 
         async def edit(self, text, **kwargs):
@@ -84,6 +86,11 @@ if HAS_PYROGRAM:
         async def copy(self, chat_id, **kwargs):
             copied = FakeMessage(self.from_user, chat_id=chat_id)
             copied.caption = self.caption
+            copied.photo = self.photo
+            copied.video = self.video
+            copied.document = self.document
+            copied.text = self.text
+            copied.media = self.media
             return copied
 
     class FakeQuery:
@@ -105,6 +112,8 @@ if HAS_PYROGRAM:
         def __init__(self, *args, **kwargs):
             self.kwargs = kwargs
             self.sent = []
+            self.photos_sent = []
+            self.photo_failures = {}  # chat_id -> exception (sekali)
             self.invoices = []
             self.copies = []
             self.deleted = []
@@ -116,7 +125,8 @@ if HAS_PYROGRAM:
             self.history = []
             self.private_channels = {-1001}
             self.bot_privileges = types.SimpleNamespace(
-                can_invite_users=True, can_restrict_members=True)
+                can_invite_users=True, can_restrict_members=True,
+                can_post_messages=True)
             self.invite_links = []
             self.revoked_invites = []
             self.approved_joins = []
@@ -196,6 +206,12 @@ if HAS_PYROGRAM:
             self.sent.append((chat_id, text))
             return FakeMessage(FakeUser(999), chat_id=chat_id)
 
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
+            if chat_id in self.photo_failures:
+                raise self.photo_failures.pop(chat_id)
+            self.photos_sent.append((chat_id, photo, caption, kwargs))
+            return FakeMessage(FakeUser(999), chat_id=chat_id)
+
         async def send_invoice(self, chat_id, **kwargs):
             self.invoices.append((chat_id, kwargs))
             return FakeMessage(FakeUser(999), chat_id=chat_id)
@@ -228,6 +244,7 @@ if HAS_PYROGRAM:
 
     def make_app(clock=None, **cfg_overrides):
         tmp = tempfile.mkdtemp()
+        cfg_overrides.setdefault("link_preview_mode", "none")
         cfg = Config(
             api_id=1, api_hash="x", bot_token="1:x", owner_id=1,
             db_channel=-1001, admins=[2],

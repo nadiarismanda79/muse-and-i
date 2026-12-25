@@ -28,6 +28,10 @@ KNOWN_ENV_VARS = {
     "VIP_ALL_ACCESS_PLANS", "VIP_EXPIRY_REMINDER_HOURS",
     "DONATE_AMOUNTS", "OPENROUTER_API_KEY", "OPENROUTER_MODEL",
     "CS_MAX_DAILY_PER_USER", "CS_MAX_INPUT_CHARS", "CS_MAX_OUTPUT_TOKENS",
+    "AUTO_SHARE_CHANNELS", "AUTO_SHARE_STRATEGY", "AUTO_SHARE_TRIGGER",
+    "AUTO_SHARE_ALLOW_ADMINS", "AUTO_SHARE_SKIP_PASSWORD",
+    "AUTO_SHARE_DEFAULT_CAPTION", "AUTO_SHARE_PROMO_FOOTER",
+    "LINK_PREVIEW_MODE", "PROMO_IMAGES_DIR", "PROMO_IMAGE_URLS",
     "DATABASE_PATH", "EVENTS_RETENTION_DAYS", "START_MESSAGE",
     "FORCE_SUB_MESSAGE",
 }
@@ -42,6 +46,7 @@ KNOWN_ENV_PREFIXES = (
     "FORCE_SUB_", "ADS_", "PREMIUM_", "VIP_", "VIDEO_", "AUTO_DELETE_",
     "DEFAULT_LINK_", "EXPIRY_", "EVENTS_", "NOTIFY_", "QR_",
     "PROTECT_", "DONATE_", "OPENROUTER_", "CS_",
+    "AUTO_SHARE_", "LINK_PREVIEW_", "PROMO_",
 )
 _BOT_TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
 _API_HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -76,13 +81,35 @@ def _check_url(name: str, url: str, invite: bool = False):
         _fail(name, f"URL invite harus domain t.me, bukan {url!r}")
 
 
-def _urls(name: str, raw: str) -> list[str]:
+def is_gdrive_viewer_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower()
+    return host == "drive.google.com" and (
+        path.startswith("/file/") or path.startswith("/open")
+        or path.startswith("/drive/"))
+
+
+def _check_promo_image_url(name: str, url: str):
+    _check_url(name, url)
+    if is_gdrive_viewer_url(url):
+        _fail(name,
+              f"URL Google Drive tidak didukung ({url!r}) karena berupa "
+              "halaman viewer HTML, bukan file gambar langsung. Gunakan "
+              "/coveradd (reply foto), folder ./images/, Cloudflare Pages "
+              "(pages.dev), atau GitHub Raw.")
+
+
+def _urls(name: str, raw: str, promo_image: bool = False) -> list[str]:
     out = []
     for part in (raw or "").replace(";", ",").split(","):
         part = part.strip()
         if not part:
             continue
-        _check_url(name, part)
+        if promo_image:
+            _check_promo_image_url(name, part)
+        else:
+            _check_url(name, part)
         out.append(part)
     return out
 
@@ -236,6 +263,25 @@ class Config:
     cs_max_daily_per_user: int = 10
     cs_max_input_chars: int = 300
     cs_max_output_tokens: int = 250
+    # Auto-share channel & cover promo hybrid
+    auto_share_channels: list[int] = field(default_factory=list)
+    auto_share_strategy: str = "round_robin"  # all | random | round_robin
+    auto_share_trigger: str = "confirm"  # confirm | auto
+    auto_share_allow_admins: bool = False
+    auto_share_skip_password: bool = True
+    auto_share_default_caption: str = (
+        "Konten baru sudah siap. Tap tombol di bawah untuk langsung "
+        "buka filenya."
+    )
+    auto_share_promo_footer: str = (
+        "Tanpa antre, tanpa ribet.\n"
+        "Aktifkan Premium untuk buka konten langsung tanpa join channel "
+        "& tanpa sponsor, atau masuk Channel VIP untuk akses koleksi "
+        "private eksklusif."
+    )
+    link_preview_mode: str = "promo"  # promo | qr | none
+    promo_images_dir: str = "images"
+    promo_image_urls: list[str] = field(default_factory=list)
     start_message_custom: bool = False
 
     @property
@@ -455,6 +501,48 @@ class Config:
             _fail("OPENROUTER_MODEL",
                   "tidak boleh kosong bila OPENROUTER_API_KEY terisi")
 
+        auto_share_channels = _ids(
+            "AUTO_SHARE_CHANNELS", os.getenv("AUTO_SHARE_CHANNELS", ""),
+            "channel")
+        if db_channel in auto_share_channels:
+            _fail("AUTO_SHARE_CHANNELS",
+                  "tidak boleh berisi DB_CHANNEL — gudang file tidak boleh "
+                  "menjadi target auto-share.")
+        auto_share_strategy_raw = os.getenv("AUTO_SHARE_STRATEGY", "round_robin")
+        auto_share_strategy = auto_share_strategy_raw.strip().lower()
+        if auto_share_strategy not in ("all", "random", "round_robin"):
+            _fail("AUTO_SHARE_STRATEGY",
+                  f"harus all/random/round_robin, bukan "
+                  f"{auto_share_strategy_raw!r}")
+        auto_share_trigger_raw = os.getenv("AUTO_SHARE_TRIGGER", "confirm")
+        auto_share_trigger = auto_share_trigger_raw.strip().lower()
+        if auto_share_trigger not in ("confirm", "auto"):
+            _fail("AUTO_SHARE_TRIGGER",
+                  f"harus confirm/auto, bukan {auto_share_trigger_raw!r}")
+        link_preview_mode_raw = os.getenv("LINK_PREVIEW_MODE", "promo")
+        link_preview_mode = link_preview_mode_raw.strip().lower()
+        if link_preview_mode not in ("promo", "qr", "none"):
+            _fail("LINK_PREVIEW_MODE",
+                  f"harus promo/qr/none, bukan {link_preview_mode_raw!r}")
+        auto_share_default_caption = _display(
+            "AUTO_SHARE_DEFAULT_CAPTION",
+            cls.auto_share_default_caption, 500)
+        raw_promo_footer = os.getenv("AUTO_SHARE_PROMO_FOOTER")
+        if raw_promo_footer is None:
+            auto_share_promo_footer = cls.auto_share_promo_footer
+        else:
+            auto_share_promo_footer = raw_promo_footer.replace("\\n", "\n")
+            if len(auto_share_promo_footer) > 500:
+                _fail("AUTO_SHARE_PROMO_FOOTER", "maksimal 500 karakter")
+        promo_images_dir = os.getenv("PROMO_IMAGES_DIR", "images").strip()
+        if not promo_images_dir:
+            _fail("PROMO_IMAGES_DIR", "tidak boleh kosong")
+        if not pathlib.PurePath(promo_images_dir).is_absolute():
+            promo_images_dir = str(PROJECT_ROOT / promo_images_dir)
+        promo_image_urls = _urls(
+            "PROMO_IMAGE_URLS", os.getenv("PROMO_IMAGE_URLS", ""),
+            promo_image=True)
+
         return cls(
             api_id=_int("API_ID", "0", 1, 2**63 - 1),
             api_hash=os.environ["API_HASH"].strip(),
@@ -512,5 +600,19 @@ class Config:
             cs_max_daily_per_user=_int("CS_MAX_DAILY_PER_USER", "10", 1, 200),
             cs_max_input_chars=_int("CS_MAX_INPUT_CHARS", "300", 50, 1000),
             cs_max_output_tokens=_int("CS_MAX_OUTPUT_TOKENS", "250", 50, 1000),
+            auto_share_channels=auto_share_channels,
+            auto_share_strategy=auto_share_strategy,
+            auto_share_trigger=auto_share_trigger,
+            auto_share_allow_admins=_bool(
+                "AUTO_SHARE_ALLOW_ADMINS",
+                os.getenv("AUTO_SHARE_ALLOW_ADMINS"), False),
+            auto_share_skip_password=_bool(
+                "AUTO_SHARE_SKIP_PASSWORD",
+                os.getenv("AUTO_SHARE_SKIP_PASSWORD"), True),
+            auto_share_default_caption=auto_share_default_caption,
+            auto_share_promo_footer=auto_share_promo_footer,
+            link_preview_mode=link_preview_mode,
+            promo_images_dir=promo_images_dir,
+            promo_image_urls=promo_image_urls,
             start_message_custom=start_message_custom,
         )

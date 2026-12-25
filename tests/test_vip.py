@@ -37,7 +37,7 @@ class VipUnitTest(unittest.TestCase):
             ver = db2._one(
                 "SELECT value FROM meta WHERE key='schema_version'")[0]
             self.assertEqual(int(ver), SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
             tables = {
                 r[0] for r in db2._query(
                     "SELECT name FROM sqlite_master WHERE type='table'")

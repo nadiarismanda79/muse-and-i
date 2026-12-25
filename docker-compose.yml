@@ -11,6 +11,8 @@ services:
       # crash-loop karena folder ./data milik root/user lain. Migrasi
       # data lama dari ./data: lihat README bagian Docker.
       - bot-data:/app/data
+      # Folder cover promo lokal (read-only): tambah/ganti foto tanpa rebuild.
+      - ./images:/app/images:ro
     # Filesystem root read-only; hanya volume data + /tmp yang bisa ditulis.
     read_only: true
     tmpfs:

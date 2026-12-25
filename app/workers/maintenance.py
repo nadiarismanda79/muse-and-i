@@ -217,6 +217,10 @@ async def process_cleanup_once(ctx) -> None:
                     if s.get("expires_at", 0) < ctx.now()]
         for uid in stale_cs:
             ctx.cs_sessions.pop(uid, None)
+        stale_shares = [lid for lid, s in ctx.pending_shares.items()
+                        if s.get("expires_at", 0) < ctx.now()]
+        for lid in stale_shares:
+            ctx.pending_shares.pop(lid, None)
         ctx.db.prune_retention(now=int(ctx.now()))
         for orphan in pathlib.Path(ctx.workdir).glob("backup-*.db"):
             try:
@@ -305,20 +309,72 @@ async def preflight(ctx) -> None:
         raise RuntimeError(
             "Konfigurasi force-subscribe bermasalah: "
             + "; ".join(problems))
+    if ctx.cfg.auto_share_channels:
+        share_problems = []
+        active_vip_ids = {
+            r["channel_id"] for r in ctx.db.list_vip_channels(active_only=True)
+        }
+        for ch in ctx.cfg.auto_share_channels:
+            if ch == ctx.cfg.db_channel:
+                share_problems.append(
+                    f"channel {ch} sama dengan DB_CHANNEL")
+                continue
+            if ch in active_vip_ids:
+                share_problems.append(
+                    f"channel {ch} terdaftar sebagai channel private VIP aktif")
+                continue
+            try:
+                chat = await ctx.app.get_chat(ch)
+                if getattr(chat, "type", None) != ChatType.CHANNEL:
+                    share_problems.append(
+                        f"target {ch} bukan channel "
+                        f"(tipe: {getattr(chat, 'type', '?')})")
+                    continue
+                member = await ctx.app.get_chat_member(ch, me.id)
+                if member.status not in (ChatMemberStatus.ADMINISTRATOR,
+                                         ChatMemberStatus.OWNER):
+                    share_problems.append(
+                        f"bot bukan admin di channel auto-share {ch}")
+                    continue
+                privs = getattr(member, "privileges", None)
+                if privs is not None \
+                        and getattr(privs, "can_post_messages", True) is False:
+                    share_problems.append(
+                        f"bot tidak punya izin Post Messages di channel {ch}")
+            except Exception as e:
+                share_problems.append(
+                    f"channel auto-share {ch} tidak bisa diakses ({e})")
+        if share_problems:
+            raise RuntimeError(
+                "Konfigurasi AUTO_SHARE_CHANNELS bermasalah: "
+                + "; ".join(share_problems))
     await _sync_bot_commands(ctx)
     touch_heartbeat(ctx)
+    auto_share_info = (
+        f", auto-share {ctx.cfg.auto_share_trigger}/{ctx.cfg.auto_share_strategy} "
+        f"({len(ctx.cfg.auto_share_channels)} channel)"
+        if ctx.cfg.auto_share_channels else ""
+    )
     log.info(
         "Preflight OK: @%s, DB %s, force-sub %s (%s channel), "
-        "premium %s Stars/%s hari",
+        "premium %s Stars/%s hari%s",
         me.username, ctx.cfg.database_path, ctx.cfg.force_sub_mode,
-        len(required_now(ctx)), ctx.cfg.premium_price_stars, ctx.cfg.premium_days)
+        len(required_now(ctx)), ctx.cfg.premium_price_stars,
+        ctx.cfg.premium_days, auto_share_info)
+    online_lines = [
+        f"✅ **Bot @{me.username} Online** · v{__version__}",
+        CARD_SEP,
+        f"▸ Force-Sub : `{ctx.cfg.force_sub_mode}` "
+        f"({len(required_now(ctx))} channel wajib)",
+    ]
+    if ctx.cfg.auto_share_channels:
+        online_lines.append(
+            f"▸ Auto-Share: `{ctx.cfg.auto_share_trigger}` · "
+            f"`{ctx.cfg.auto_share_strategy}` "
+            f"({len(ctx.cfg.auto_share_channels)} channel)")
     try:
         await ctx.app.send_message(
-            ctx.cfg.owner_id,
-            f"✅ **Bot @{me.username} Online** · v{__version__}\n"
-            f"{CARD_SEP}\n"
-            f"▸ Force-Sub : `{ctx.cfg.force_sub_mode}` "
-            f"({len(required_now(ctx))} channel wajib)")
+            ctx.cfg.owner_id, "\n".join(online_lines))
     except Exception:
         log.warning("tidak bisa mengirim pesan online ke owner "
                     "(owner belum pernah /start ke bot?)")
@@ -366,6 +422,9 @@ async def _sync_bot_commands(ctx) -> None:
         BotCommand("vipedit", "Ubah harga/info channel VIP"),
         BotCommand("vipdel", "Nonaktifkan channel VIP"),
         BotCommand("viplist", "Daftar channel VIP"),
+        BotCommand("coveradd", "Tambah cover promo DB"),
+        BotCommand("coverlist", "Daftar cover promo"),
+        BotCommand("coverdel", "Hapus cover promo DB"),
         BotCommand("batch", "Bundle rentang post DB"),
         BotCommand("users", "Statistik user & penjualan"),
         BotCommand("broadcast", "Kirim pengumuman massal"),

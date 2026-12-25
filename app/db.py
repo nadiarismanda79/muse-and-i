@@ -25,6 +25,7 @@ from .storage.cs import CsMixin
 from .storage.delivery import DeliveryMixin
 from .storage.links import LinksMixin
 from .storage.payments import PaymentsMixin
+from .storage.promo import PromoMixin, normalize_promo_category
 from .storage.schema import (LIFETIME_UNTIL, PARTIAL_DELIVERY_TTL_SECONDS,
                              SCHEMA_VERSION, SchemaMixin, is_lifetime,
                              normalize_category, normalize_tags)
@@ -33,11 +34,11 @@ from .storage.vip import VipMixin
 
 __all__ = ["DB", "SCHEMA_VERSION", "PARTIAL_DELIVERY_TTL_SECONDS",
            "LIFETIME_UNTIL", "is_lifetime",
-           "normalize_category", "normalize_tags"]
+           "normalize_category", "normalize_tags", "normalize_promo_category"]
 
 
 class DB(SchemaMixin, UsersMixin, LinksMixin, DeliveryMixin, PaymentsMixin,
-         CatalogMixin, BroadcastMixin, VipMixin, CsMixin):
+         CatalogMixin, BroadcastMixin, VipMixin, CsMixin, PromoMixin):
     def __init__(self, path: str, force_sub_lock_days: int = 30):
         self.path = path
         self._lock = threading.RLock()

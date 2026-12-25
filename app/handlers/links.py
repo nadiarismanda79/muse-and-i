@@ -16,6 +16,12 @@ from ..parsing import (ALL_COMMANDS, CARD_SEP, build_recent_links_rich,
                        build_search_results_rich, format_recent_links,
                        format_search_results, is_video, md_escape, media_info,
                        parse_options, split_command_args)
+from ..rich_ui import RichButton, esc, to_pyro_markup
+from ..services.promo import (build_promo_caption, can_auto_share,
+                              encode_cover, extract_real_caption,
+                              extract_uploaded_photo_id, format_share_result,
+                              promo_card_buttons, resolve_promo_cover,
+                              share_link_to_channels, store_pending_share)
 from ..tokens import format_duration, hash_password, hash_token, new_token, parse_duration
 
 log = logging.getLogger("muse-and-i")
@@ -36,7 +42,8 @@ def register(ctx):
         if opts.get("expires"):
             parse_duration(opts["expires"])
 
-    async def make_link(msg, items, opts, video: bool = False):
+    async def make_link(msg, items, opts, video: bool = False,
+                        cover_source: str | None = None):
         validate_opts(opts)
         username = await ctx.bot_username()  # sebelum copy/create apa pun
         alias = opts.get("alias")
@@ -57,7 +64,8 @@ def register(ctx):
             expires_at=expires_at, max_downloads=opts["max"],
             password_hash=password_hash, label=opts["label"], alias=alias,
             price_stars=opts.get("price"), category=opts.get("category"),
-            tags=opts.get("tags"), public=bool(opts.get("public")))
+            tags=opts.get("tags"), public=bool(opts.get("public")),
+            cover_source=cover_source)
         url = f"https://t.me/{username}?start={alias or token}"
         lines = [
             f"✅ **Link #{link_id} Dibuat**",
@@ -90,19 +98,67 @@ def register(ctx):
                     if opts.get("tags") else "")
             lines.append(f"▸ Metadata: {cat}{tags} (tidak di katalog)")
         lines.append(CARD_SEP)
-        lines.append(
-            "Siap dibagikan. QR code dikirim di bawah ini."
-            if ctx.cfg.qr_enabled else "Siap dibagikan.")
-        return "\n".join(lines), url, link_id
+        preview_mode = ctx.cfg.link_preview_mode
+        if preview_mode == "promo":
+            lines.append("Siap dibagikan. Preview promo dikirim di bawah ini.")
+        elif preview_mode == "qr" and ctx.cfg.qr_enabled:
+            lines.append("Siap dibagikan. QR code dikirim di bawah ini.")
+        else:
+            lines.append("Siap dibagikan.")
+        return "\n".join(lines), url, link_id, username
 
-    async def reply_link(msg, items, opts, video: bool = False) -> int:
-        text, url, link_id = await make_link(msg, items, opts, video=video)
+    async def reply_link(msg, items, opts, video: bool = False,
+                         uploaded_photo_id: str | None = None,
+                         raw_caption: str | None = None) -> int:
+        cover = resolve_promo_cover(
+            ctx, uploaded_photo_id=uploaded_photo_id,
+            category=opts.get("category"))
+        text, url, link_id, username = await make_link(
+            msg, items, opts, video=video, cover_source=encode_cover(cover))
+
+        preview_mode = ctx.cfg.link_preview_mode
+        eligible = (can_auto_share(ctx, msg.from_user.id)
+                    and not opts.get("noshare"))
+        immediate_share = eligible and (
+            bool(opts.get("share"))
+            or (ctx.cfg.auto_share_trigger == "auto"
+                and not (opts.get("password")
+                         and ctx.cfg.auto_share_skip_password)))
+        show_confirm_btn = eligible and not immediate_share
+
+        need_promo = (preview_mode == "promo") or eligible
+        html_cap = plain_cap = ""
+        promo_btns = None
+        if need_promo:
+            html_cap, plain_cap = build_promo_caption(
+                ctx, body=raw_caption, items_count=len(items),
+                price_stars=opts.get("price"), category=opts.get("category"),
+                tags=opts.get("tags"))
+            promo_btns = promo_card_buttons(url, username)
+        if show_confirm_btn:
+            store_pending_share(
+                ctx, link_id, url=url, html_caption=html_cap,
+                plain_caption=plain_cap, cover=cover,
+                owner_id=msg.from_user.id, bot_username=username)
+
+        summary_buttons: list[list[RichButton]] = []
+        if show_confirm_btn:
+            summary_buttons.append([RichButton(
+                "Bagikan ke Channel", callback_data=f"share_link:{link_id}",
+                style="success")])
+        summary_buttons.append([
+            RichButton("Statistik", callback_data="menu:stats"),
+            RichButton("Link Terakhir", callback_data="menu:links"),
+        ])
         try:
-            await msg.reply(text, reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("📊 Statistik",
-                                     callback_data="menu:stats"),
-                InlineKeyboardButton("🔗 Link Terakhir",
-                                     callback_data="menu:links")]]))
+            if show_confirm_btn:
+                summary_html = esc(
+                    text.replace("**", "").replace("`", ""))
+                await ctx.ui.send_styled(
+                    msg, summary_html, text, buttons=summary_buttons)
+            else:
+                await msg.reply(text,
+                                reply_markup=to_pyro_markup(summary_buttons))
         except Exception:
             # Link SUDAH ter-commit: jangan hapus salinan file. Coba
             # kirim ulang polos; bila tetap gagal, alarm owner berisi
@@ -116,7 +172,19 @@ def register(ctx):
                 await ctx.alarm_owner(
                     f"🚨 Link #{link_id} berhasil dibuat tetapi balasan "
                     f"ke admin gagal terkirim. URL: {url}")
-        if ctx.cfg.qr_enabled:
+
+        if preview_mode == "promo":
+            try:
+                _, sent_fid = await ctx.ui.send_photo_styled(
+                    msg, cover, html_cap, plain_cap, buttons=promo_btns)
+                if sent_fid and (not cover or cover[0] != "file_id"):
+                    cover = ("file_id", str(sent_fid))
+                    ctx.db.set_link_cover(link_id, encode_cover(cover))
+                    if link_id in ctx.pending_shares:
+                        ctx.pending_shares[link_id]["cover"] = cover
+            except Exception:
+                log.exception("gagal mengirim preview promo link #%s", link_id)
+        elif preview_mode == "qr" and ctx.cfg.qr_enabled:
             try:
                 import segno
                 buf = io.BytesIO()
@@ -126,6 +194,15 @@ def register(ctx):
                 await msg.reply_photo(buf, caption=f"📷 QR untuk {url}")
             except Exception:
                 log.exception("gagal membuat QR")
+
+        if immediate_share:
+            try:
+                share_res = await share_link_to_channels(
+                    ctx, link_id, url, html_cap, plain_cap, cover,
+                    shared_by=msg.from_user.id, bot_username=username)
+                await msg.reply(format_share_result(share_res))
+            except Exception:
+                log.exception("auto-share link #%s gagal", link_id)
         return link_id
 
     async def duplicate_reply(msg, existing):
@@ -157,11 +234,16 @@ def register(ctx):
                     return
             copied = await source.copy(ctx.cfg.db_channel)
             unique2, caption2 = media_info(copied)
+            uploaded_photo_id = extract_uploaded_photo_id((source, copied))
+            raw_caption = extract_real_caption(
+                (source, copied), label=opts.get("label"))
             try:
                 await reply_link(
                     msg,
                     [(copied.id, unique2 or unique, caption2 or caption)],
-                    opts, video=is_video(source) or is_video(copied))
+                    opts, video=is_video(source) or is_video(copied),
+                    uploaded_photo_id=uploaded_photo_id,
+                    raw_caption=raw_caption)
             except Exception:
                 # reply_link hanya melempar sebelum link ter-commit
                 # (sesudah commit ia menangani sendiri), jadi salinan
@@ -187,16 +269,25 @@ def register(ctx):
                         await duplicate_reply(msg, existing)
                         return
             copied_ids = []
+            copied_msgs = []
             try:
                 for source in sources:
                     copied = await source.copy(ctx.cfg.db_channel)
                     copied_ids.append(copied.id)
+                    copied_msgs.append(copied)
                     unique, caption = media_info(copied)
                     unique0, caption0 = media_info(source)
                     items.append((copied.id, unique or unique0,
                                   caption or caption0))
                     video = video or is_video(source) or is_video(copied)
-                await reply_link(msg, items, opts, video=video)
+                uploaded_photo_id = extract_uploaded_photo_id(
+                    [*sources, *copied_msgs])
+                raw_caption = extract_real_caption(
+                    [*sources, *copied_msgs], label=opts.get("label"))
+                await reply_link(
+                    msg, items, opts, video=video,
+                    uploaded_photo_id=uploaded_photo_id,
+                    raw_caption=raw_caption)
             except Exception:
                 for mid in copied_ids:
                     try:
@@ -260,6 +351,7 @@ def register(ctx):
             await msg.reply("Maksimal 501 post per batch.")
             return
         items, batch_video = [], False
+        batch_msgs = []
         try:
             async for m in ctx.app.get_chat_history(
                     ctx.cfg.db_channel, limit=last - first + 1,
@@ -268,6 +360,7 @@ def register(ctx):
                         and not getattr(m, "service", None):
                     unique, caption = media_info(m)
                     items.append((m.id, unique, caption))
+                    batch_msgs.append(m)
                     batch_video = batch_video or is_video(m)
         except Exception:
             log.exception("batch gagal mengambil history")
@@ -275,11 +368,18 @@ def register(ctx):
                             "bot admin di sana, lalu coba lagi.")
             return
         items.sort(key=lambda item: item[0])
+        batch_msgs.sort(key=lambda m: m.id)
         if not items:
             await msg.reply("Tidak ada post ditemukan pada rentang itu.")
             return
+        uploaded_photo_id = extract_uploaded_photo_id(batch_msgs)
+        raw_caption = extract_real_caption(
+            batch_msgs, label=opts.get("label"))
         try:
-            await reply_link(msg, items, opts, video=batch_video)
+            await reply_link(
+                msg, items, opts, video=batch_video,
+                uploaded_photo_id=uploaded_photo_id,
+                raw_caption=raw_caption)
         except ValueError as e:
             await msg.reply(f"⚠️ {e}")
         except Exception:

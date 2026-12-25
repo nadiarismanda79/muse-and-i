@@ -19,6 +19,7 @@ from .db import DB
 from .handlers import admin as admin_handlers
 from .handlers import catalog as catalog_handlers
 from .handlers import links as links_handlers
+from .handlers import promo as promo_handlers
 from .handlers import support as support_handlers
 from .handlers import user as user_handlers
 from .handlers import vip as vip_handlers
@@ -78,6 +79,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     ctx.fulfill_purchase_row = partial(payments.fulfill_purchase_row, ctx)
     ctx.enforce_user_vip_access = partial(
         vip_service.enforce_user_vip_access, ctx)
+    ctx.show_premium_plans = partial(payments.show_premium_plans, ctx)
     app._db = db
     app._handlers = ctx.handlers
     app._mutating_handlers = ctx.mutating_handlers
@@ -90,6 +92,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     admin_handlers.register(ctx)
     user_handlers.register(ctx)
     support_handlers.register(ctx)
+    promo_handlers.register(ctx)
     broadcast_worker_module.register(ctx)
     links_handlers.register(ctx)
     app._cleanup_loop = partial(maintenance.cleanup_loop, ctx)

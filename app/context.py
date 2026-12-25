@@ -52,6 +52,10 @@ class BotContext:
         # Sesi chat bantuan AI CS (/tanya): user_id -> {expires_at, history}.
         self.cs_sessions: dict[int, dict] = {}
         self.cs_http_post = None
+        # Pending tombol 1-klik "Bagikan ke Channel" (TTL 24 jam).
+        self.pending_shares: dict[int, dict] = {}
+        # Cache pilihan cover terakhir per kategori (anti-repeat random).
+        self.last_cover_used: dict[str, tuple[str, str]] = {}
         # Lock per (link, user): klik konkuren tidak boleh mengirim dobel
         # dengan satu potongan kuota (reservasi kedua berstatus resume).
         self.delivery_locks: dict[tuple[int, int], asyncio.Lock] = {}
@@ -84,6 +88,7 @@ class BotContext:
         self.enforce_user_vip_access = None
         self.show_vip_menu = None
         self.show_viplist = None
+        self.show_premium_plans = None
 
     # -- pembungkus handler: tidak ada kegagalan senyap -------------------
     async def alarm_owner(self, text: str, key: str | None = None,

@@ -16,7 +16,7 @@ class LinksMixin:
                     max_downloads=None, password_hash=None, label=None,
                     alias=None, price_stars=None, bound_user_id=None,
                     category=None, tags=None, public=False,
-                    parent_link_id=None) -> int:
+                    parent_link_id=None, cover_source=None) -> int:
         """Link + item dalam SATU transaksi: tidak ada link yatim."""
         if not items:
             raise ValueError("Link tanpa item tidak bisa dibuat.")
@@ -27,12 +27,13 @@ class LinksMixin:
                     "INSERT INTO links(token_hash,created_by,created_at,"
                     "expires_at,max_downloads,password_hash,label,alias,"
                     "price_stars,bound_user_id,category,tags,public,"
-                    "parent_link_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "parent_link_id,cover_source) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (token_hash, created_by, int(time.time()), expires_at,
                      max_downloads, password_hash, label, alias, price_stars,
                      bound_user_id, normalize_category(category),
                      normalize_tags(tags), 1 if public else 0,
-                     parent_link_id))
+                     parent_link_id, cover_source))
                 link_id = cur.lastrowid
                 self.conn.executemany(
                     "INSERT OR IGNORE INTO link_items VALUES(?,?,?,?)",

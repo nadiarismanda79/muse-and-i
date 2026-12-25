@@ -2,14 +2,15 @@
 
 Skema berversi (tabel meta); database lama dimigrasi di tempat saat
 start, dan migrasi pengubah perilaku hanya jalan saat naik versi.
-SCHEMA_VERSION v7 menambahkan pelacakan kuota harian CS AI (cs_usage).
+SCHEMA_VERSION v8 menambahkan cover_source pada links, tabel promo_images,
+dan share_logs untuk auto-share channel serta cover promo kustom.
 """
 from __future__ import annotations
 
 
 # Batas hidup retry pengiriman parsial: lewat ini reservasi partial
 # dianggap selesai (pembeli boleh beli ulang, baris dibersihkan prune).
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 PARTIAL_DELIVERY_TTL_SECONDS = 7 * 86400
 
@@ -37,7 +38,8 @@ CREATE TABLE IF NOT EXISTS links(
   alias TEXT, public INTEGER NOT NULL DEFAULT 0, category TEXT, tags TEXT,
   price_stars INTEGER, bound_user_id INTEGER,
   expiry_reminded INTEGER NOT NULL DEFAULT 0,
-  parent_link_id INTEGER, password_locked_until INTEGER);
+  parent_link_id INTEGER, password_locked_until INTEGER,
+  cover_source TEXT);
 CREATE TABLE IF NOT EXISTS link_items(
   link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
   message_id INTEGER NOT NULL, file_unique_id TEXT, caption TEXT,
@@ -110,6 +112,22 @@ CREATE TABLE IF NOT EXISTS cs_usage(
   user_id INTEGER NOT NULL, day TEXT NOT NULL,
   count INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(user_id, day));
+CREATE TABLE IF NOT EXISTS promo_images(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category TEXT NOT NULL DEFAULT 'default',
+  source_type TEXT NOT NULL,
+  source TEXT NOT NULL,
+  file_unique_id TEXT,
+  added_by INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS share_logs(
+  link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+  channel_id INTEGER NOT NULL,
+  message_id INTEGER,
+  shared_by INTEGER NOT NULL,
+  shared_at INTEGER NOT NULL,
+  PRIMARY KEY(link_id, channel_id));
 """
 
 # Kolom yang mungkin belum ada di database lama: (tabel, kolom, definisi)
@@ -129,6 +147,7 @@ _MIGRATION_COLUMNS = [
     ("links", "parent_link_id", "INTEGER"),
     ("links", "password_locked_until", "INTEGER"),
     ("links", "quota_used", "INTEGER NOT NULL DEFAULT 0"),
+    ("links", "cover_source", "TEXT"),
     ("deliveries", "attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("deliveries", "next_try", "INTEGER NOT NULL DEFAULT 0"),
     ("events", "partial", "INTEGER NOT NULL DEFAULT 0"),
@@ -171,6 +190,8 @@ CREATE INDEX IF NOT EXISTS idx_vip_members_status
   ON vip_members(status, channel_id);
 CREATE INDEX IF NOT EXISTS idx_purchases_vip
   ON purchases(user_id, vip_channel_id, status);
+CREATE INDEX IF NOT EXISTS idx_promo_images_cat
+  ON promo_images(active, category);
 """
 
 
