@@ -108,8 +108,8 @@ class BotContext:
                     log.exception("handler %s gagal", func.__name__)
                     try:
                         await msg.reply(
-                            "❌ Terjadi kesalahan di bot. Coba lagi sebentar "
-                            "lagi; owner sudah diberi tahu.")
+                            "Lagi ada gangguan sebentar. Coba lagi ya, "
+                            "owner udah dikabari.")
                     except Exception:
                         log.exception("gagal membalas pesan error")
                     await self.alarm_owner(
@@ -139,7 +139,8 @@ class BotContext:
                     log.exception("callback %s gagal", func.__name__)
                     try:
                         await query.answer(
-                            "Terjadi kesalahan, coba lagi.", show_alert=True)
+                            "Lagi ada gangguan, coba lagi ya.",
+                            show_alert=True)
                     except Exception:
                         log.exception("gagal menjawab callback error")
                     await self.alarm_owner(
@@ -192,7 +193,7 @@ class BotContext:
     async def rate_ok(self, msg, action: str) -> bool:
         if self.limiters[action].allow(msg.from_user.id, action=action):
             return True
-        await msg.reply("🐢 Terlalu cepat, coba lagi sebentar lagi.")
+        await msg.reply("Pelan-pelan dong, coba lagi sebentar.")
         return False
 
     async def deep_link(self, token: str) -> str:

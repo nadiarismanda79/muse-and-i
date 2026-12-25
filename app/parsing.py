@@ -193,18 +193,14 @@ def media_info(msg: Message) -> tuple[str | None, str | None]:
     return unique, caption
 
 
-USER_HELP_TEXT = """✨ **Panduan Singkat**
+USER_HELP_TEXT = """**Cara pakai, singkat aja**
 
-Nggak perlu ribet — semua file & konten di sini tinggal tap langsung beres:
-
-• **Buka Konten** — klik link yang dibagikan, ikuti verifikasi singkat (kalau belum join channel, tinggal join lalu tap **🔄 Saya Sudah Join**).
-• `/catalog` (atau `/katalog`) — jelajahi koleksi berdasarkan kategori & yang paling populer.
-• **Cari Cepat (Inline)** — ketik `@bot kata_kunci` di chat mana pun untuk cari file instan.
-• `/premium` — upgrade via Telegram Stars (**tersedia paket 7, 15, & 30 hari**): bebas syarat join channel, bebas tombol sponsor{paid_perk}.
-• `/cancel` — batalkan permintaan password yang sedang aktif.
-• `/ping` — cek kecepatan & status koneksi bot.
-
-💡 *Tip: Mau akses serba instan tanpa jeda? Ketik `/premium` dan pilih durasi yang paling pas buat kamu.*"""
+• Punya link? Klik, nanti aku kirim filenya. Kalau disuruh join, join dulu lalu tap **Saya Sudah Join**.
+• `/catalog` — lihat-lihat koleksi
+• `@bot kata_kunci` — cari file dari chat mana aja
+• `/premium` — bebas join & sponsor (7/15/30 hari){paid_perk}
+• `/cancel` — batal masukin password
+• `/ping` — cek aku masih hidup nggak"""
 
 
 ADMIN_HELP_TEXT = """📖 **Bantuan Admin**
@@ -278,7 +274,7 @@ def help_text_for(ctx, user_id: int, bot_username: str) -> str:
         return HELP_TEXT.replace("@bot", mention)
     if ctx.is_admin(user_id):
         return ADMIN_HELP_TEXT.replace("@bot", mention)
-    paid_perk = (", sekaligus akses semua konten berbayar"
+    paid_perk = (", plus semua file berbayar ikut kebuka"
                  if ctx.cfg.premium_includes_paid_links else "")
     return USER_HELP_TEXT.replace("@bot", mention).format(
         paid_perk=paid_perk)

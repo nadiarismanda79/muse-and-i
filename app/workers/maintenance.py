@@ -143,8 +143,8 @@ async def process_cleanup_once(ctx) -> None:
         try:
             await ctx.app.send_message(
                 purchase["user_id"],
-                "✅ Pembayaranmu yang tertunda sudah diproses. Buka "
-                "lagi link-nya / cek /premium.")
+                "Pembayaranmu yang sempat nyangkut udah beres. Buka lagi "
+                "link-nya atau cek /premium.")
         except Exception:
             log.warning("notifikasi sweeper ke user %s gagal",
                         purchase["user_id"])

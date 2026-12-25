@@ -177,7 +177,7 @@ async def force_sub_markup(ctx, missing: list[int],
             "🔄 Saya Sudah Join",
             callback_data=f"fsub_retry:{retry_link_id}")])
         buttons.append([InlineKeyboardButton(
-            "⭐ Bebas Join (Premium)",
+            "⭐ Skip Join (Premium)",
             callback_data="buy_premium")])
     return InlineKeyboardMarkup(buttons) if buttons else None
 

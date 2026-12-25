@@ -522,7 +522,7 @@ if HAS_PYROGRAM:
             pw = FakeMessage(FakeUser(1), text="rahasia")
             with self.assertRaises(StopPropagation):
                 await app._handlers["password_reply"](app, pw)
-            self.assertTrue(any("kedaluwarsa" in t for t, _ in pw.replies))
+            self.assertTrue(any("habis" in t for t, _ in pw.replies))
             self.assertEqual(db.stats()["links_total"], 1)
             self.assertEqual(app.copies, [])
 
@@ -583,7 +583,7 @@ if HAS_PYROGRAM:
             await app._open_link(msg, db.get_link_by_id(lid), user)
             # Item 10 terkirim, 11 FloodWait -> berhenti, 12 tidak dicoba.
             self.assertEqual([c[2] for c in app.copies], [10])
-            self.assertTrue(any("membatasi" in t for t, _ in msg.replies))
+            self.assertTrue(any("ngerem" in t for t, _ in msg.replies))
             # Retry mengirim sisa saja, kuota tidak dipotong lagi.
             await app._open_link(FakeMessage(user),
                                  db.get_link_by_id(lid), user)
@@ -601,7 +601,7 @@ if HAS_PYROGRAM:
             msg = FakeMessage(user)
             await app._open_link(msg, db.get_link_by_id(lid), user)
             self.assertEqual(app.copies, [])
-            self.assertTrue(any("tidak terpotong" in t
+            self.assertTrue(any("kuotamu aman" in t
                                 for t, _ in msg.replies))
             row = db.get_link_by_id(lid)
             self.assertEqual((row["downloads"], row["quota_used"]), (0, 0))
@@ -683,7 +683,7 @@ if HAS_PYROGRAM:
             # Maksimal 5 verifikasi PBKDF2 dari burst 8; sisanya limiter.
             self.assertLessEqual(db.password_guess_count_user(3), 5)
             replies = [t for m in msgs for t, _ in m.replies]
-            self.assertTrue(any("Terlalu banyak percobaan" in t
+            self.assertTrue(any("Kebanyakan percobaan" in t
                                 for t in replies))
 
         async def test_autodelete_floodwait_no_burn(self):
@@ -805,7 +805,7 @@ if HAS_PYROGRAM:
             msg = FakeMessage(admin, text="/cancel", command=["cancel"])
             await app._handlers["cancel_cmd"](app, msg)
             self.assertEqual(db.pending_passwords(1), [])
-            self.assertTrue(any("dibatalkan" in t for t, _ in msg.replies))
+            self.assertTrue(any("batal" in t for t, _ in msg.replies))
 
         def test_host_env_generic_vars_do_not_block_start(self):
             base = {"API_ID": "123", "API_HASH": "a" * 32,

@@ -30,13 +30,21 @@ def register(ctx):
     def category_key(name: str) -> str:
         return hashlib.sha1(name.lower().encode()).hexdigest()[:16]
 
-    async def show_catalog(msg, page: int = 0) -> None:
+    async def show_catalog(msg, page: int = 0,
+                           user_id: int | None = None) -> None:
         cats = ctx.db.catalog_categories(now=int(ctx.now()))
         if not cats:
-            await msg.reply(
-                "📚 Katalog masih kosong. Admin: buat link publik dengan "
-                "`/genlink --public --category Video --tags anime,hd` "
-                "(--public wajib; kategori/tag hanya metadata).")
+            uid = (user_id if user_id is not None
+                   else getattr(getattr(msg, "from_user", None), "id", None))
+            if uid is not None and ctx.is_admin(uid):
+                await msg.reply(
+                    "Katalog masih kosong. Admin: buat link publik dengan "
+                    "`/genlink --public --category Video --tags anime,hd` "
+                    "(--public wajib; kategori/tag hanya metadata).")
+            else:
+                await msg.reply(
+                    "Katalog masih kosong, belum ada isinya. "
+                    "Mampir lagi nanti ya.")
             return
         total_pages = max(1, (len(cats) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(max(page, 0), total_pages - 1)
@@ -50,15 +58,15 @@ def register(ctx):
         nav = []
         if page > 0:
             nav.append(InlineKeyboardButton(
-                "⬅️ Sebelumnya", callback_data=f"cats:{page - 1}"))
+                "⬅️ Balik", callback_data=f"cats:{page - 1}"))
         if page + 1 < total_pages:
             nav.append(InlineKeyboardButton(
-                "Berikutnya ➡️", callback_data=f"cats:{page + 1}"))
+                "Lanjut ➡️", callback_data=f"cats:{page + 1}"))
         if nav:
             buttons.append(nav)
         await msg.reply(
-            "📚 **Katalog** — pilih kategori, atau cari lewat mode "
-            "inline bot ini di chat mana pun.",
+            f"**Katalog.** Pilih kategori, atau cari langsung pakai "
+            f"`@{await ctx.bot_username()} kata_kunci` di chat mana aja.",
             reply_markup=InlineKeyboardMarkup(buttons))
 
     @ctx.on_message(filters.command(["catalog", "katalog"]) & filters.private)
@@ -68,7 +76,7 @@ def register(ctx):
             return
         if not await ctx.rate_ok(msg, "catalog"):
             return
-        await show_catalog(msg)
+        await show_catalog(msg, user_id=msg.from_user.id)
 
     @ctx.on_callback(filters.regex(r"^cats:\d+$"))
     async def catalog_categories_page(_, query):
@@ -79,7 +87,8 @@ def register(ctx):
         if not ctx.limiters["callback"].allow(query.from_user.id,
                                           action="callback"):
             return
-        await show_catalog(query.message, page=int(query.data.split(":")[1]))
+        await show_catalog(query.message, page=int(query.data.split(":")[1]),
+                           user_id=query.from_user.id)
 
     @ctx.on_callback(filters.regex(r"^cat:"))
     async def catalog_category(_, query):
@@ -89,7 +98,7 @@ def register(ctx):
             return
         if not ctx.limiters["callback"].allow(query.from_user.id,
                                           action="callback"):
-            await query.message.reply("🐢 Terlalu cepat, coba lagi nanti.")
+            await query.message.reply("Pelan-pelan dong, coba lagi sebentar.")
             return
         parts = query.data.split(":")
         key = parts[1] if len(parts) > 1 else ""
@@ -104,7 +113,7 @@ def register(ctx):
                  if category_key(c["name"] + chr(1) + str(c["general"]))
                  == key), None)
             if match is None:
-                await query.message.reply("Kategori tidak ditemukan.")
+                await query.message.reply("Kategorinya nggak ketemu.")
                 return
             name, general = match["name"], bool(match["general"])
             title = name
@@ -117,22 +126,22 @@ def register(ctx):
                                 offset=page * CATALOG_PAGE_SIZE,
                                 now=int(ctx.now()), general=general)
         if not rows:
-            await query.message.reply("Kategori ini kosong.")
+            await query.message.reply("Kategori ini masih kosong.")
             return
         buttons = [[InlineKeyboardButton(
             catalog_title(r), callback_data=f"open:{r['id']}")] for r in rows]
         nav = []
         if page > 0:
             nav.append(InlineKeyboardButton(
-                "⬅️ Sebelumnya", callback_data=f"cat:{key}:{page - 1}"))
+                "⬅️ Balik", callback_data=f"cat:{key}:{page - 1}"))
         if page + 1 < total_pages:
             nav.append(InlineKeyboardButton(
-                "Berikutnya ➡️", callback_data=f"cat:{key}:{page + 1}"))
+                "Lanjut ➡️", callback_data=f"cat:{key}:{page + 1}"))
         if nav:
             buttons.append(nav)
         await query.message.reply(
-            f"🗂️ **{md_escape(title)}** (halaman {page + 1}/"
-            f"{total_pages}) — tekan untuk membuka:",
+            f"**{md_escape(title)}** (hal. {page + 1}/{total_pages}). "
+            "Tap yang kamu mau:",
             reply_markup=InlineKeyboardMarkup(buttons))
 
     @ctx.on_callback(filters.regex(r"^open:\d+$"))
@@ -143,7 +152,7 @@ def register(ctx):
             return
         if not ctx.limiters["callback"].allow(query.from_user.id,
                                           action="callback"):
-            await query.message.reply("🐢 Terlalu cepat, coba lagi nanti.")
+            await query.message.reply("Pelan-pelan dong, coba lagi sebentar.")
             return
         link = ctx.db.get_link_by_id(int(query.data[5:]))
         # Basis katalog: authorize menolak link yang tidak public/eligible,
@@ -179,7 +188,7 @@ def register(ctx):
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("📥 Ambil file", url=url)]])))
         await query.answer(results, cache_time=10, is_personal=True,
-                           switch_pm_text="📚 Buka katalog lengkap",
+                           switch_pm_text="📚 Katalog lengkap",
                            switch_pm_parameter="catalog")
 
     ctx.handlers["inline_search"] = inline_search

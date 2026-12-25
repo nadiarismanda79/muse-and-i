@@ -406,7 +406,7 @@ if HAS_PYROGRAM:
                     app, FakeQuery(user, f"fsub_retry:{secret}"))
             q_lim = FakeQuery(user, f"fsub_retry:{secret}")
             await app._handlers["fsub_retry_button"](app, q_lim)
-            self.assertIn("Tunggu sebentar", q_lim.answers[-1][0][0])
+            self.assertIn("Sabar, tunggu bentar", q_lim.answers[-1][0][0])
 
         async def test_help_role_separation(self):
             app, _db, _ = make_app()
@@ -451,9 +451,9 @@ if HAS_PYROGRAM:
             m_user.reply = track_reply
             await app._handlers["ping"](app, m_user)
             user_ping = sent[-1].edits[-1]
-            self.assertIn("Respon Telegram", user_ping)
-            self.assertIn("Uptime server", user_ping)
-            self.assertIn("Status akun", user_ping)
+            self.assertIn("Telegram:", user_ping)
+            self.assertIn("Nyala sejak:", user_ping)
+            self.assertIn("Akunmu:", user_ping)
             self.assertNotIn("Heartbeat", user_ping)
 
             m_owner = FakeMessage(FakeUser(1), command=["ping"])
@@ -506,6 +506,16 @@ if HAS_PYROGRAM:
             until = db.premium_until(3)
             self.assertGreater(until, int(time.time()) + 6 * 86400)
             self.assertLess(until, int(time.time()) + 8 * 86400)
+
+        async def test_empty_catalog_hides_admin_hint_for_users(self):
+            app, _db, _ = make_app()
+            m_user = FakeMessage(FakeUser(3), command=["catalog"])
+            await app._handlers["catalog_cmd"](app, m_user)
+            self.assertNotIn("/genlink", m_user.replies[0][0])
+
+            m_admin = FakeMessage(FakeUser(1), command=["catalog"])
+            await app._handlers["catalog_cmd"](app, m_admin)
+            self.assertIn("/genlink", m_admin.replies[0][0])
 
 
 

@@ -173,20 +173,17 @@ class Config:
     default_link_ttl: int | None = 7 * 86400
     auto_delete_seconds: int = 0  # 0 = keep delivered files
     start_message: str = (
-        "Halo **{first_name}**! 👋\n\n"
-        "Selamat datang! Di sini kamu bisa akses koleksi file & konten eksklusif "
-        "dengan cepat dan aman.\n\n"
-        "📚 Mau lihat-lihat koleksi? Tap **Buka Katalog** di bawah atau ketik `/catalog`.\n"
-        "⭐ **Capek disuruh join channel & lewatin sponsor?** Upgrade ke `/premium` "
-        "— tersedia paket fleksibel **7, 15, atau 30 hari** via Telegram Stars: "
-        "bebas syarat join channel & bebas sponsor!"
+        "Hallo, **{first_name}** 👋 akhirnya mampir juga ya.\n\n"
+        "Di sini tempat koleksi file & konten pilihan. Punya linknya? "
+        "Tinggal klik, sisanya aku yang urus.\n\n"
+        "Males disuruh join-join dan klik-klik iklan? Ada /premium: "
+        "7, 15, atau 30 hari, bayar pakai Stars."
     )
     force_sub_message: str = (
-        "**Selangkah lagi kontenmu langsung kebuka! ✨**\n\n"
-        "Yuk join dulu channel di bawah ini, lalu tap tombol **🔄 Saya Sudah Join** "
-        "biar bot langsung kirim kontennya.\n\n"
-        "💡 *Mau langsung buka tanpa syarat join channel & bebas sponsor? "
-        "Ketik `/premium` — tersedia paket 7, 15, dan 30 hari.*"
+        "Dikit lagi kebuka.\n"
+        "Join channel di bawah dulu, terus tap **Saya Sudah Join**. "
+        "Nggak perlu balik ke link awal.\n\n"
+        "Males join dan diputer puter kek gasing? gas /premium langsung bebas crooot."
     )
     protect_content: bool = True  # default ON: no forward/save
     video_link_ttl: int | None = None  # None = video links never expire
@@ -194,7 +191,7 @@ class Config:
     ads_enabled: bool = False
     ads_count: int = 2
     ads_links: list[str] = field(default_factory=list)
-    ads_button_text: str = "📣 Sponsor — kunjungi di sini"
+    ads_button_text: str = "📣 Sponsor — klik dulu"
     # Rotasi force-subscribe
     force_sub_pool: list[int] = field(default_factory=list)
     force_sub_fixed: list[int] = field(default_factory=list)
