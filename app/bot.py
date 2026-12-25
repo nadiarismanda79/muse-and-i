@@ -130,6 +130,17 @@ def parse_options(args: list[str]) -> dict:
             raise ValueError(f"--{key} maksimal {limit} karakter.")
     if opts["password"] and len(opts["password"]) < 6:
         raise ValueError("--password minimal 6 karakter.")
+    if opts["password"]:
+        # Password berbentuk perintah dikenal (/premium, /catalog, ...)
+        # tidak akan pernah bisa dimasukkan: pesan itu ditangkap handler
+        # command, bukan password_reply. Tolak sejak pembuatan link.
+        m = re.match(r"/([A-Za-z0-9_]+)(?:@\w+)?(?:\s|$)",
+                     opts["password"])
+        if m and m.group(1).lower() in ALL_COMMANDS:
+            raise ValueError(
+                "--password tidak boleh berbentuk perintah bot "
+                f"(/{m.group(1).lower()}); password seperti itu tidak "
+                "bisa dimasukkan penerima. Pilih password lain.")
     if opts["category"] and opts["category"].strip().lower() == "umum":
         # Boleh, tapi katalog membedakannya dari tanpa-kategori.
         pass
@@ -183,6 +194,9 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         "inline": RateLimiter(capacity=20, refill_per_second=2.0),
         "invoice": RateLimiter(capacity=5, refill_per_second=0.1),
         "help": RateLimiter(capacity=5, refill_per_second=0.2),
+        # Token dikonsumsi sinkron SEBELUM PBKDF2: burst paralel tidak
+        # bisa melewati cek jumlah tebakan lalu membakar CPU.
+        "password": RateLimiter(capacity=5, refill_per_second=1 / 120),
     }
     # Pending per (user, link): panel link pertama tidak bisa mengirim
     # link kedua, dan sebaliknya.
@@ -436,6 +450,12 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                           (row["fixed_channels"] or "").split(",") if c]
             assignment_until = row["assignment_until"] or 0
             recheck_until = row["recheck_until"] or row["valid_until"] or 0
+        # Channel assignment yang sudah dikeluarkan owner dari pool
+        # tidak ditagih lagi (invite link-nya mungkin ikut dihapus,
+        # user bisa terkunci tanpa tombol join). Bila semua assignment
+        # gugur, assignment dianggap berakhir dan channel periode
+        # berjalan yang ditagih.
+        assigned = [c for c in assigned if c in cfg.force_sub_pool]
         assignment_valid = bool(assigned) and assignment_until > ts
         # Bila pool rotasi sudah dikosongkan owner, jangan terus menagih
         # channel assignment lama sampai masa lock berakhir.
@@ -713,6 +733,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         already_sent = db.delivery_sent_items(link["id"], user.id)
         sent, failed = [], 0
         stopped = False
+        flood_wait = 0
         for item in items:
             if item["message_id"] in already_sent:
                 continue
@@ -732,15 +753,16 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                     msg.chat.id, cfg.db_channel, item["message_id"],
                     protect_content=cfg.protect_content)
             except FloodWait as e:
-                # Jangan tidur ratusan detik di handler: item ditandai
-                # gagal dan retry berikutnya hanya mengirim item ini.
+                # Berhenti total: terus menghantam API selama masa flood
+                # hanya memperpanjang limit. Item ditandai gagal, sisa
+                # item tidak dicoba; retry mengirim yang belum terkirim.
                 log.warning("FloodWait %ss saat mengirim item %s",
                             e.value, item["message_id"])
                 db.mark_delivery_item(link["id"], user.id,
                                       item["message_id"], "failed",
                                       now=int(now()))
-                failed += 1
-                continue
+                flood_wait = int(e.value or 0)
+                break
             except Exception:
                 log.exception("gagal mengirim item %s link %s",
                               item["message_id"], link["id"])
@@ -764,12 +786,20 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                     log.exception("jadwal auto-delete gagal untuk "
                                   "pesan %s", message.id)
         total_sent = len(already_sent) + len(sent)
+        if flood_wait:
+            failed = len(items) - total_sent
         if total_sent == 0:
             db.abort_delivery(link["id"], user.id)
             if not stopped:
-                await msg.reply(
-                    "❌ File gagal terkirim. Coba lagi nanti; "
-                    "kuotamu tidak terpotong.")
+                if flood_wait:
+                    await msg.reply(
+                        "⏳ Telegram sedang membatasi pengiriman "
+                        f"({format_duration(flood_wait)}). Coba lagi "
+                        "nanti; kuotamu tidak terpotong.")
+                else:
+                    await msg.reply(
+                        "❌ File gagal terkirim. Coba lagi nanti; "
+                        "kuotamu tidak terpotong.")
             return False
         complete = failed == 0 and total_sent >= len(items)
         try:
@@ -780,15 +810,24 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         db.finish_delivery(link["id"], user.id, complete=complete,
                            now=int(now()))
         if not complete and not stopped:
-            await msg.reply(
-                f"⚠️ {failed} dari {len(items)} file gagal terkirim. "
-                "Buka lagi link-nya untuk mengambil sisa file yang "
-                "belum terkirim — kuota tidak dipotong lagi.")
-            await alarm_owner(
-                f"⚠️ Pengiriman parsial link #{link['id']}: {failed} "
-                f"dari {len(items)} item gagal (item DB channel "
-                "mungkin terhapus).",
-                key=f"partial:{link['id']}")
+            if flood_wait:
+                await msg.reply(
+                    f"⏳ Telegram membatasi pengiriman "
+                    f"({format_duration(flood_wait)}); {failed} dari "
+                    f"{len(items)} file belum terkirim. Buka lagi "
+                    "link-nya nanti untuk mengambil sisanya — kuota "
+                    "tidak dipotong lagi.")
+            else:
+                await msg.reply(
+                    f"⚠️ {failed} dari {len(items)} file gagal terkirim. "
+                    "Buka lagi link-nya untuk mengambil sisa file yang "
+                    "belum terkirim — kuota tidak dipotong lagi.")
+            if not flood_wait:
+                await alarm_owner(
+                    f"⚠️ Pengiriman parsial link #{link['id']}: {failed} "
+                    f"dari {len(items)} item gagal (item DB channel "
+                    "mungkin terhapus).",
+                    key=f"partial:{link['id']}")
         durations = sorted({
             (cfg.video_auto_delete_seconds if is_video(m)
              else cfg.auto_delete_seconds)
@@ -1014,13 +1053,22 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                             if cfg.premium_includes_paid_links else ".")),
             currency="XTR",
             prices=[LabeledPrice("Premium", cfg.premium_price_stars)],
-            payload=f"premium:{cfg.premium_price_stars}")
+            # Durasi ikut payload: yang dijanjikan invoice itulah yang
+            # diterima pembeli, walau PREMIUM_DAYS diubah sebelum bayar.
+            payload=(f"premium:{cfg.premium_price_stars}"
+                     f":{cfg.premium_days}"))
 
     def parse_payload(payload: str):
-        """-> ('premium', price) | ('link', link_id, price) | None"""
+        """-> ('premium', price, days|None) | ('link', link_id, price)
+        | None. Payload premium lama tanpa days tetap diterima
+        (invoice yang sudah terlanjur terbit)."""
         parts = (payload or "").split(":")
-        if len(parts) == 2 and parts[0] == "premium" and parts[1].isdigit():
-            return ("premium", int(parts[1]))
+        if parts[0] == "premium" and len(parts) in (2, 3) \
+                and parts[1].isdigit() \
+                and (len(parts) == 2 or (parts[2].isdigit()
+                                         and 1 <= int(parts[2]) <= 3650)):
+            return ("premium", int(parts[1]),
+                    int(parts[2]) if len(parts) == 3 else None)
         if len(parts) == 3 and parts[0] == "link" and parts[1].isdigit() \
                 and parts[2].isdigit():
             return ("link", int(parts[1]), int(parts[2]))
@@ -1215,12 +1263,13 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         parsed = parse_payload(payload)
         link_id = parsed[1] if parsed and parsed[0] == "link" else None
         # Ledger dulu: SEMUA pembayaran masuk tercatat sebelum verifikasi.
-        # premium_days di-snapshot sekarang, bukan saat resume.
+        # premium_days dari payload invoice (yang dijanjikan ke pembeli);
+        # payload lama tanpa days memakai konfigurasi saat pembayaran.
         purchase = db.record_payment_received(
             pay.telegram_payment_charge_id, user.id, link_id,
             int(pay.total_amount), pay.currency, payload,
             getattr(pay, "provider_payment_charge_id", None),
-            premium_days=(cfg.premium_days
+            premium_days=((parsed[2] or cfg.premium_days)
                           if parsed and parsed[0] == "premium" else None))
         if purchase["status"] == "fulfilled":
             await msg.reply(
@@ -2124,6 +2173,10 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         for row in rows:
             touched_broadcasts.add(row["broadcast_id"])
             uid = row["user_id"]
+            # Batch diambil sebelum cancel bisa berisi 50 penerima:
+            # cek ulang per penerima, jangan kirim sisanya.
+            if db.is_broadcast_cancelled(row["broadcast_id"]):
+                continue
             if not db.user_broadcastable(uid):
                 db.mark_recipient(row["broadcast_id"], uid, "failed",
                                   error="banned/blocked/belum start",
@@ -2244,6 +2297,11 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                     f"tebakan. Coba lagi dalam "
                     f"{format_duration(locked_until - int(now()))}.")
                 return
+            if not limiters["password"].allow(user_id):
+                await msg.reply(
+                    "🚫 Terlalu banyak percobaan password. "
+                    "Coba lagi beberapa menit lagi.")
+                return
             if db.password_guess_count_user(user_id) >= 5:
                 await msg.reply(
                     "🚫 Terlalu banyak tebakan. Coba lagi 10 menit lagi.")
@@ -2316,11 +2374,14 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                 db.clear_delivery(row["chat_id"], row["message_id"])
             except FloodWait as e:
                 delay = min(int(e.value), 900) + 5
-                if db.fail_delivery(row["chat_id"], row["message_id"],
-                                    delay, now=int(now())):
-                    log.warning("auto-delete %s/%s dead-letter setelah "
-                                "FloodWait berulang",
-                                row["chat_id"], row["message_id"])
+                # FloodWait tidak membakar attempt (konsisten broadcast):
+                # dead-letter hanya untuk kegagalan sungguhan.
+                db.fail_delivery(row["chat_id"], row["message_id"],
+                                 delay, now=int(now()),
+                                 count_attempt=False)
+                log.warning("auto-delete %s/%s FloodWait %ss, "
+                            "dijadwal ulang tanpa membakar attempt",
+                            row["chat_id"], row["message_id"], e.value)
                 # FloodWait global: jangan tidur di loop dan jangan
                 # lanjut memukul API; sisa delivery putaran berikutnya.
                 break
@@ -2555,7 +2616,7 @@ Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
 /genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force`
   • `--public` wajib agar tampil di katalog; `--category/--tags` hanya metadata
   • `--price` menjual via Stars; `--max` = kuota unduh per pembeli
-  • `--password` minimal 6 karakter; 20 tebakan salah/10 menit mengunci link 30 menit
+  • `--password` minimal 6 karakter dan tidak boleh berbentuk perintah bot; 20 tebakan salah/10 menit mengunci link 30 menit
   • admin non-owner hanya mengelola link buatannya sendiri
 /links — 10 link terakhir + statistik unduh (admin non-owner: milik sendiri)
 /revoke — `/revoke <token|alias|#id>` (link berbayar: akses pembeli ikut tercabut)

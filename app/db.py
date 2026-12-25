@@ -1394,8 +1394,12 @@ class DB:
                   (chat_id, message_id))
 
     def fail_delivery(self, chat_id, message_id, delay_seconds,
-                      max_attempts=8, now=None) -> bool:
-        """Catat kegagalan hapus dengan backoff. True bila dead-letter."""
+                      max_attempts=8, now=None,
+                      count_attempt=True) -> bool:
+        """Catat kegagalan hapus dengan backoff. True bila dead-letter.
+        count_attempt=False (FloodWait): jadwal ulang tanpa membakar
+        attempt, jadi flood berulang tidak pernah dead-letter dan file
+        sensitif tidak tertinggal permanen."""
         now = now or int(time.time())
         with self._lock:
             row = self.conn.execute(
@@ -1403,7 +1407,7 @@ class DB:
                 "AND message_id=?", (chat_id, message_id)).fetchone()
             if row is None:
                 return True
-            attempts = row[0] + 1
+            attempts = row[0] + (1 if count_attempt else 0)
             if attempts >= max_attempts:
                 self.conn.execute(
                     "DELETE FROM deliveries WHERE chat_id=? AND message_id=?",
@@ -1455,15 +1459,27 @@ class DB:
 
     def mark_recipient(self, broadcast_id, user_id, status,
                        delay_seconds=0, error=None, now=None,
-                       count_attempt=True):
+                       count_attempt=True) -> bool:
+        # Baris cancelled tidak boleh dihidupkan lagi jadi pending oleh
+        # hasil kirim yang dicatat setelah /cancelbroadcast (broadcast
+        # menggantung selamanya karena penerima cancelled tidak pernah
+        # dipilih). Pengecualian: pesan yang benar-benar terkirim
+        # sebelum cancel tercatat tetap dicatat 'sent' apa adanya.
         now = now if now is not None else int(time.time())
-        self._run(
+        return self._run(
             "UPDATE broadcast_recipients SET status=?, "
             "attempts=attempts+?, next_try=?, last_error=? "
-            "WHERE broadcast_id=? AND user_id=?",
+            "WHERE broadcast_id=? AND user_id=? "
+            "AND (status='pending' OR (?='sent' AND status='cancelled'))",
             (status, 1 if count_attempt else 0,
              now + delay_seconds if status == "pending" else 0,
-             error, broadcast_id, user_id))
+             error, broadcast_id, user_id, status)).rowcount > 0
+
+    def is_broadcast_cancelled(self, broadcast_id) -> bool:
+        row = self._one(
+            "SELECT cancelled_at FROM broadcasts WHERE id=?",
+            (broadcast_id,))
+        return bool(row and row[0] is not None)
 
     def broadcast_progress(self, broadcast_id) -> dict:
         rows = self._query(

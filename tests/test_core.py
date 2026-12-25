@@ -1408,5 +1408,167 @@ if HAS_PYROGRAM:
             self.assertFalse(db.get_link_by_id(hijack)["revoked"])
 
 
+    class Gelombang2RegressionTest(unittest.IsolatedAsyncioTestCase):
+        """Regresi audit Gelombang 2: FloodWait deliver, race
+        cancel_broadcast, assigned force-sub vs pool, limiter password,
+        FloodWait auto-delete, premium_days di payload."""
+
+        async def test_deliver_floodwait_breaks_not_hammers(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "a"), (11, "v", "b"),
+                                  (12, "w", "c")], max_downloads=1)
+            app.copy_failures[11] = FloodWait(60)
+            user = FakeUser(3)
+            msg = FakeMessage(user)
+            await app._open_link(msg, db.get_link_by_id(lid), user)
+            # Item 10 terkirim, 11 FloodWait -> berhenti, 12 tidak dicoba.
+            self.assertEqual([c[2] for c in app.copies], [10])
+            self.assertTrue(any("membatasi" in t for t, _ in msg.replies))
+            # Retry mengirim sisa saja, kuota tidak dipotong lagi.
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
+            self.assertEqual([c[2] for c in app.copies], [10, 11, 12])
+            row = db.get_link_by_id(lid)
+            self.assertEqual((row["downloads"], row["quota_used"]), (1, 1))
+
+        async def test_deliver_floodwait_first_item_quota_returned(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "a"), (11, "v", "b")],
+                                 max_downloads=1)
+            app.copy_failures[10] = FloodWait(60)
+            user = FakeUser(3)
+            msg = FakeMessage(user)
+            await app._open_link(msg, db.get_link_by_id(lid), user)
+            self.assertEqual(app.copies, [])
+            self.assertTrue(any("tidak terpotong" in t
+                                for t, _ in msg.replies))
+            row = db.get_link_by_id(lid)
+            self.assertEqual((row["downloads"], row["quota_used"]), (0, 0))
+
+        async def test_cancel_broadcast_stops_inflight_batch(self):
+            app, db, _ = make_app()
+            for uid in (3, 4, 5):
+                db.upsert_user(uid, f"u{uid}", "U")
+            bid = db.create_broadcast(1, "text", "halo", None, None,
+                                      [3, 4, 5], progress_chat_id=1,
+                                      progress_message_id=99)
+            sent = []
+
+            async def send_then_cancel(chat_id, text, **kwargs):
+                sent.append(chat_id)
+                db.cancel_broadcast(bid)
+                return FakeMessage(FakeUser(999), chat_id=chat_id)
+            app.send_message = send_then_cancel
+            await app._process_broadcast_batch()
+            self.assertEqual(sent, [3])  # sisa batch tidak dikirim
+            progress = db.broadcast_progress(bid)
+            self.assertEqual(progress["pending"], 0)
+            self.assertEqual(progress["cancelled"], 2)
+            self.assertIsNotNone(db.get_broadcast(bid)["done_at"])
+
+        def test_mark_recipient_cannot_resurrect_cancelled(self):
+            db = DB(":memory:")
+            bid = db.create_broadcast(1, "text", "halo", None, None, [3])
+            self.assertTrue(db.cancel_broadcast(bid))
+            # FloodWait/transient yang dicatat setelah cancel:
+            self.assertFalse(db.mark_recipient(
+                bid, 3, "pending", delay_seconds=60,
+                error="FloodWait", count_attempt=False))
+            self.assertEqual(db.broadcast_progress(bid)["cancelled"], 1)
+            self.assertEqual(db.broadcast_progress(bid)["pending"], 0)
+            self.assertIn(bid, db.broadcasts_ready_to_finish())
+
+        async def test_force_sub_assigned_removed_from_pool(self):
+            t0 = 259200 * 1000
+            clock = [float(t0)]
+            app, db, cfg = make_app(
+                clock=lambda: clock[0],
+                force_sub_pool=[-10, -11, -12, -13], force_sub_active=2,
+                force_sub_rotate_days=3, force_sub_mode="balanced",
+                force_sub_recheck_hours=6, force_sub_lock_days=30)
+            app.joined[3] = {-10}  # belum join -11
+            db.set_force_sub_pass(3, [-10, -11], t0 - 10,
+                                  t0 + 20 * 86400, fixed_channels=[])
+            # Owner mengeluarkan -11 dari pool: tidak ditagih lagi.
+            cfg.force_sub_pool = [-10, -12, -13]
+            self.assertEqual(await app._force_sub_ok(3), [])
+
+        async def test_password_command_like_rejected(self):
+            from app.bot import parse_options
+            for bad in ("/premium", "/catalog", "/backup",
+                        "/premium@botku", "/start"):
+                with self.assertRaises(ValueError, msg=bad):
+                    parse_options(["--password", bad])
+            opts = parse_options(["--password", "/premiumxyz1"])
+            self.assertEqual(opts["password"], "/premiumxyz1")
+            opts = parse_options(["--password", "rahasia123"])
+            self.assertEqual(opts["password"], "rahasia123")
+
+        async def test_password_burst_rate_limited(self):
+            from pyrogram import StopPropagation
+            app, db, _ = make_app()
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "f")],
+                password_hash=hash_password("rahasia"))
+            user = FakeUser(3)
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
+            msgs = [FakeMessage(user, text=f"salah{i}") for i in range(8)]
+            results = await asyncio.gather(
+                *(app._handlers["password_reply"](app, m) for m in msgs),
+                return_exceptions=True)
+            self.assertTrue(all(isinstance(r, StopPropagation)
+                                for r in results))
+            # Maksimal 5 verifikasi PBKDF2 dari burst 8; sisanya limiter.
+            self.assertLessEqual(db.password_guess_count_user(3), 5)
+            replies = [t for m in msgs for t, _ in m.replies]
+            self.assertTrue(any("Terlalu banyak percobaan" in t
+                                for t in replies))
+
+        async def test_autodelete_floodwait_no_burn(self):
+            app, db, _ = make_app()
+            db.schedule_delete(3, 50, int(time.time()) - 10)
+            app.delete_error = FloodWait(120)
+            await app._process_cleanup_once()
+            row = db._one("SELECT * FROM deliveries WHERE chat_id=3 "
+                          "AND message_id=50")
+            self.assertIsNotNone(row)  # tidak dead-letter
+            self.assertEqual(row["attempts"], 0)
+            self.assertGreater(row["next_try"], int(time.time()))
+            # Flood berulang tetap tidak membakar attempt.
+            db._run("UPDATE deliveries SET next_try=0 WHERE chat_id=3")
+            await app._process_cleanup_once()
+            row = db._one("SELECT * FROM deliveries WHERE chat_id=3 "
+                          "AND message_id=50")
+            self.assertIsNotNone(row)
+            self.assertEqual(row["attempts"], 0)
+
+        async def test_premium_days_from_invoice_payload(self):
+            app, db, cfg = make_app()
+            self.assertEqual((cfg.premium_price_stars, cfg.premium_days),
+                             (100, 30))
+            user = FakeUser(3)
+            await app._handlers["premium_cmd"](
+                app, FakeMessage(user, command=["premium"]))
+            payload = app.invoices[0][1]["payload"]
+            self.assertEqual(payload, "premium:100:30")
+            # Owner mengubah durasi setelah invoice terbit: pembeli
+            # tetap menerima 30 hari yang dijanjikan invoice.
+            cfg.premium_days = 7
+            await app._handlers["paid"](
+                app, payment_msg(user, payload, 100, "p-days"))
+            self.assertGreater(db.premium_until(3),
+                               int(time.time()) + 29 * 86400)
+            # Payload lama tanpa days tetap diterima (durasi konfigurasi).
+            user2 = FakeUser(4)
+            await app._handlers["paid"](
+                app, payment_msg(user2, "premium:100", 100, "p-legacy"))
+            until2 = db.premium_until(4)
+            self.assertGreater(until2, int(time.time()) + 6 * 86400)
+            self.assertLess(until2, int(time.time()) + 8 * 86400)
+
+
 if __name__ == "__main__":
     unittest.main()

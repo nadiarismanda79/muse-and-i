@@ -193,7 +193,7 @@ dan biarkan bot yang bekerja untukmu.
 - **Inline mode**: aktifkan sekali di @BotFather (`/mybots` → Bot Settings → Inline Mode → ON) agar pencarian `@namabot kata_kunci` bekerja. Katalog juga bisa dibuka dengan `/catalog` atau `/katalog`.
 - **Admin non-owner** hanya mengelola link buatannya sendiri; **/batch, broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund khusus owner**.
 - **Revoke link berbayar** mencabut link pribadi semua pembeli; owner menerima daftar pembeli terdampak untuk refund. `/extend` induk ikut memperpanjang link pembeli.
-- **Password** minimal 6 karakter; 20 tebakan salah/10 menit mengunci link 30 menit dan meng-alarm owner.
+- **Password** minimal 6 karakter dan tidak boleh berbentuk perintah bot (`/premium` dll.); 20 tebakan salah/10 menit mengunci link 30 menit dan meng-alarm owner.
 - **Pengiriman parsial** memakai jurnal per item: retry hanya mengirim sisa file, kuota hanya kembali bila nol file terkirim.
 - **Update offline** (pembayaran/refund/perintah saat bot mati) diputar ulang saat start; perintah di-dedup persisten, pembayaran/refund idempoten lewat ledger `charge_id`.
 - **Docker** memakai named volume `bot-data` (uid 1000) supaya tidak crash-loop karena kepemilikan folder. Migrasi data lama dari `./data`: `docker compose run --rm -v "$PWD/data:/lama" bot sh -c 'cp -a /lama/. /app/data/'` sebelum start pertama, atau tetap pakai bind-mount dengan `chown 1000:1000 data`. Status `unhealthy` tidak otomatis me-restart container — pasang monitoring eksternal bila perlu.
@@ -386,7 +386,7 @@ rewritten from scratch with a whole new league of features.
 - Enable **inline mode** once in @BotFather for `@botname keyword` catalog search; `/catalog` and `/katalog` also work.
 - **Non-owner admins** manage only their own links; **/batch, broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund are owner-only**.
 - Revoking a paid link cascades to every buyer's private link (owner gets the affected-buyer list for refunds); extending the parent extends buyer links.
-- Passwords need ≥6 characters; 20 wrong guesses/10 min locks the link for 30 min with an owner alarm.
+- Passwords need ≥6 characters and must not look like a bot command (`/premium` etc.); 20 wrong guesses/10 min locks the link for 30 min with an owner alarm.
 - Partial deliveries use a per-item journal: retries send only the missing files; quota is returned only when zero files were delivered.
 - Offline updates replay on startup; commands use persistent dedup, payments/refunds are idempotent via the `charge_id` ledger.
 - Docker uses the named volume `bot-data` (uid 1000) to avoid bind-mount ownership crash-loops; migrate an old `./data` folder before first start (see Indonesian section) or `chown 1000:1000 data` if you keep a bind mount. An `unhealthy` status does not auto-restart the container.
