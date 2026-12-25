@@ -461,8 +461,13 @@ class Config:
             and start_message != cls.start_message)
         force_sub_message = _display(
             "FORCE_SUB_MESSAGE", cls.force_sub_message, 4096)
-        ads_button_text = _display(
-            "ADS_BUTTON_TEXT", cls.ads_button_text, 100)
+        raw_ads_btn = os.getenv("ADS_BUTTON_TEXT")
+        if raw_ads_btn is None or not raw_ads_btn.strip():
+            ads_button_text = cls.ads_button_text
+        else:
+            ads_button_text = raw_ads_btn.replace("\\n", "\n").strip()
+            if len(ads_button_text) > 100:
+                _fail("ADS_BUTTON_TEXT", "maksimal 100 karakter")
 
         premium_price_stars = _int(
             "PREMIUM_PRICE_STARS", "100", 1, 1_000_000)

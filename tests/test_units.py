@@ -162,6 +162,18 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(
             self.from_env(FORCE_SUB_MODE=" strict ").force_sub_mode, "strict")
 
+    def test_ads_button_text_default_and_custom(self):
+        default_label = "Sponsor — kunjungi di sini"
+        self.assertEqual(
+            self.from_env(ADS_BUTTON_TEXT="").ads_button_text, default_label)
+        self.assertEqual(
+            self.from_env(ADS_BUTTON_TEXT="   ").ads_button_text, default_label)
+        self.assertEqual(
+            self.from_env(ADS_BUTTON_TEXT="Klik Promo Ini").ads_button_text,
+            "Klik Promo Ini")
+        with self.assertRaises(SystemExit):
+            self.from_env(ADS_BUTTON_TEXT="x" * 101)
+
 
 @unittest.skipUnless(HAS_PYROGRAM, "pyrogram tidak terpasang")
 class ParseOptionsTest(unittest.TestCase):
