@@ -1118,6 +1118,96 @@ if HAS_PYROGRAM:
             self.assertTrue(db.claim_update("m:1:2:genlink"))
             self.assertFalse(db.claim_update("m:1:2:genlink"))
 
+        async def test_sweeper_rejects_revoked_and_expired_pending_purchase(self):
+            app, db, _ = make_app()
+            now_ts = int(time.time())
+            # Link dicabut sebelum sweeper jalan.
+            lid_revoked = db.create_link(
+                hash_token(new_token()), 1, [(10, "u1", "f1")],
+                price_stars=50, expires_at=now_ts + 3600)
+            db.record_payment_received(
+                "sw-rev", 3, lid_revoked, 50, "XTR",
+                f"link:{lid_revoked}:50")
+            db.set_purchase_status("sw-rev", "pending")
+            db.revoke_cascade(lid_revoked)
+            db._run("UPDATE purchases SET at=? WHERE charge_id='sw-rev'",
+                    (now_ts - 700,))
+            # Link kedaluwarsa sebelum sweeper jalan.
+            lid_exp = db.create_link(
+                hash_token(new_token()), 1, [(11, "u2", "f2")],
+                price_stars=50, expires_at=now_ts - 10)
+            db.record_payment_received(
+                "sw-exp", 4, lid_exp, 50, "XTR",
+                f"link:{lid_exp}:50")
+            db.set_purchase_status("sw-exp", "pending")
+            db._run("UPDATE purchases SET at=? WHERE charge_id='sw-exp'",
+                    (now_ts - 700,))
+            await app._process_cleanup_once()
+            p_rev = db.get_purchase("sw-rev")
+            p_exp = db.get_purchase("sw-exp")
+            self.assertEqual(p_rev["status"], "rejected")
+            self.assertIsNone(p_rev["bound_link_id"])
+            self.assertEqual(p_exp["status"], "rejected")
+            self.assertIsNone(p_exp["bound_link_id"])
+
+        async def test_force_sub_emptied_pool_stops_enforcing_old_assignment(self):
+            from pyrogram.enums import ChatMemberStatus
+            app, db, _ = make_app(
+                force_sub_fixed=[-1002], force_sub_pool=[])
+            now_ts = int(time.time())
+            db.set_force_sub_pass(
+                77, [-10099], now_ts - 10, now_ts + 86400 * 20,
+                fixed_channels=[-1002])
+
+            async def fake_member(ch, uid):
+                if ch == -1002:
+                    return types.SimpleNamespace(
+                        status=ChatMemberStatus.MEMBER, is_member=True)
+                return types.SimpleNamespace(
+                    status=ChatMemberStatus.LEFT, is_member=False)
+
+            app.get_chat_member = fake_member
+            missing = await app._force_sub_ok(77)
+            self.assertEqual(missing, [])
+
+        async def test_reserve_delivery_resume_checks_revoked_and_expired(self):
+            db = DB(":memory:")
+            now_ts = int(time.time())
+            lid = db.create_link(
+                hash_token(new_token()), 1,
+                [(20, "u2", "c1"), (21, "u3", "c2")],
+                expires_at=now_ts + 3600)
+            self.assertEqual(db.reserve_delivery(lid, 55, now=now_ts), "new")
+            db.mark_delivery_item(lid, 55, 20, "sent", now=now_ts)
+            db.finish_delivery(lid, 55, complete=False, now=now_ts)
+            # Link masih aktif -> tetap resume.
+            self.assertEqual(
+                db.reserve_delivery(lid, 55, now=now_ts), "resume")
+            # Link kedaluwarsa -> expired.
+            self.assertEqual(
+                db.reserve_delivery(lid, 55, now=now_ts + 7200), "expired")
+            # Link dicabut -> missing.
+            db.revoke_by_id(lid)
+            self.assertEqual(
+                db.reserve_delivery(lid, 55, now=now_ts), "missing")
+
+        async def test_password_reply_preserves_catalog_basis(self):
+            from pyrogram import StopPropagation
+            app, db, _ = make_app()
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "f")],
+                password_hash=hash_password("rahasia"), public=True)
+            user = FakeUser(3)
+            await app._open_link(
+                FakeMessage(user), db.get_link_by_id(lid), user,
+                basis="catalog")
+            # Admin tarik link dari katalog sebelum user memasukkan password.
+            db.set_public(lid, False)
+            pw = FakeMessage(user, text="rahasia")
+            with self.assertRaises(StopPropagation):
+                await app._handlers["password_reply"](app, pw)
+            self.assertEqual(app.copies, [])
+
 
 if __name__ == "__main__":
     unittest.main()

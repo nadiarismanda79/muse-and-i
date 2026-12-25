@@ -187,6 +187,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     # Pending per (user, link): panel link pertama tidak bisa mengirim
     # link kedua, dan sebaliknya.
     pending_password: dict[tuple[int, int], float] = {}
+    pending_password_basis: dict[tuple[int, int], str] = {}
     pending_delivery: set[tuple[int, int]] = set()
     pending_delivery_at: dict[tuple[int, int], float] = {}
     pending_delivery_basis: dict[tuple[int, int], str] = {}
@@ -427,7 +428,9 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             assignment_until = row["assignment_until"] or 0
             recheck_until = row["recheck_until"] or row["valid_until"] or 0
         assignment_valid = bool(assigned) and assignment_until > ts
-        pool_to_check = assigned if assignment_valid else pool_now
+        # Bila pool rotasi sudah dikosongkan owner, jangan terus menagih
+        # channel assignment lama sampai masa lock berakhir.
+        pool_to_check = assigned if (assignment_valid and pool_now) else pool_now
         if (row and recheck_until > ts and set(pass_fixed) == set(fixed)
                 and pool_to_check == assigned):
             return []  # masih dalam masa cek-ulang
@@ -909,6 +912,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             return
         if decision == "password":
             pending_password[(user.id, link["id"])] = now() + 600
+            pending_password_basis[(user.id, link["id"])] = basis
             await msg.reply("🔐 Link ini dilindungi password. "
                             "Kirim password-nya:")
             return
@@ -2192,6 +2196,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             key = max(keys, key=lambda k: pending_password[k])
             if pending_password[key] < now():
                 pending_password.pop(key, None)
+                pending_password_basis.pop(key, None)
                 await msg.reply(
                     "⌛ Sesi password kedaluwarsa. Buka lagi link-nya.")
                 return
@@ -2213,9 +2218,11 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                     link["password_hash"])
             if ok:
                 pending_password.pop(key, None)
+                saved_basis = pending_password_basis.pop(key, None)
                 db.clear_password_guesses(key[1], user_id)
-                basis = "purchase" if link["bound_user_id"] == user_id \
-                    else "token"
+                basis = saved_basis or (
+                    "purchase" if link["bound_user_id"] == user_id
+                    else "token")
                 await open_link(msg, link, msg.from_user, basis=basis,
                                 password_ok=True,
                                 skip_ads=(basis == "purchase"))
@@ -2323,6 +2330,17 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                         now=int(now()))
                 else:
                     link = db.get_link_by_id(parsed[1])
+                    if not link or link["revoked"] or (
+                            link["expires_at"] and link["expires_at"] <= now()):
+                        db.set_purchase_status(
+                            purchase["charge_id"], "rejected",
+                            note="sweeper: link dicabut/kedaluwarsa")
+                        await alarm_owner(
+                            f"🚨 Sweeper menolak pembayaran pending link "
+                            f"#{parsed[1]} dari user {purchase['user_id']}: "
+                            "link dicabut/kedaluwarsa. Refund manual via "
+                            f"/refund `{purchase['charge_id']}`.")
+                        continue
                     items = [(r["message_id"], r["file_unique_id"],
                               r["caption"])
                              for r in db.link_items(parsed[1])]
@@ -2368,6 +2386,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             stale = [k for k, exp in pending_password.items() if exp < now()]
             for k in stale:
                 pending_password.pop(k, None)
+                pending_password_basis.pop(k, None)
             stale = [k for k, exp in pending_delivery_at.items()
                      if exp < now()]
             for k in stale:

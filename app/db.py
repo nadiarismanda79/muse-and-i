@@ -562,17 +562,6 @@ class DB:
         with self._lock:
             try:
                 self.conn.execute("BEGIN IMMEDIATE")
-                existing = self.conn.execute(
-                    "SELECT * FROM delivery_reservations "
-                    "WHERE link_id=? AND user_id=?",
-                    (link_id, user_id)).fetchone()
-                if existing:
-                    self.conn.execute(
-                        "UPDATE delivery_reservations SET updated_at=? "
-                        "WHERE link_id=? AND user_id=?",
-                        (now, link_id, user_id))
-                    self.conn.commit()
-                    return "resume"
                 link = self.conn.execute(
                     "SELECT * FROM links WHERE id=?",
                     (link_id,)).fetchone()
@@ -591,6 +580,17 @@ class DB:
                         and link["expires_at"] <= now:
                     self.conn.rollback()
                     return "expired"
+                existing = self.conn.execute(
+                    "SELECT * FROM delivery_reservations "
+                    "WHERE link_id=? AND user_id=?",
+                    (link_id, user_id)).fetchone()
+                if existing:
+                    self.conn.execute(
+                        "UPDATE delivery_reservations SET updated_at=? "
+                        "WHERE link_id=? AND user_id=?",
+                        (now, link_id, user_id))
+                    self.conn.commit()
+                    return "resume"
                 if count_quota and link["max_downloads"] is not None \
                         and link["downloads"] >= link["max_downloads"]:
                     self.conn.rollback()
