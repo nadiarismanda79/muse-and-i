@@ -130,7 +130,7 @@ tanpa server database, tanpa biaya bulanan untuk layanan tambahan.
 | *(kirim/forward file atau album)* | Otomatis dibuatkan link (album = satu link) |
 | `/menu` | Menu admin tombol inline |
 | `/genlink --expires 7d --max 100 --password x --once --alias nama --price 50 --category Video --tags a,b --public --label teks --force` | Link dengan aturan khusus; `--public` wajib agar tampil di katalog, `--category/--tags` hanya metadata, `--price` menjual via Stars (`--max` = kuota per pembeli) |
-| `/batch <awal> <akhir> [opsi]` | Satu link untuk rentang post di database channel |
+| `/batch <awal> <akhir> [opsi]` | **Owner saja:** satu link untuk rentang post di database channel |
 | `/links` | 10 link terakhir + statistik unduh |
 | `/revoke <token\|alias\|#id>` | Cabut link seketika |
 | `/publish` · `/unpublish <token\|alias\|#id>` | Tampilkan / tarik link dari katalog |
@@ -191,11 +191,11 @@ dan biarkan bot yang bekerja untukmu.
 
 - **Python ≥3.10** (rekomendasi 3.12). Pakai venv: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python main.py`.
 - **Inline mode**: aktifkan sekali di @BotFather (`/mybots` → Bot Settings → Inline Mode → ON) agar pencarian `@namabot kata_kunci` bekerja. Katalog juga bisa dibuka dengan `/catalog` atau `/katalog`.
-- **Admin non-owner** hanya mengelola link buatannya sendiri; **broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund khusus owner**.
+- **Admin non-owner** hanya mengelola link buatannya sendiri; **/batch, broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund khusus owner**.
 - **Revoke link berbayar** mencabut link pribadi semua pembeli; owner menerima daftar pembeli terdampak untuk refund. `/extend` induk ikut memperpanjang link pembeli.
 - **Password** minimal 6 karakter; 20 tebakan salah/10 menit mengunci link 30 menit dan meng-alarm owner.
 - **Pengiriman parsial** memakai jurnal per item: retry hanya mengirim sisa file, kuota hanya kembali bila nol file terkirim.
-- **Update offline** (pembayaran/refund/perintah saat bot mati) diputar ulang saat start dengan dedup persisten.
+- **Update offline** (pembayaran/refund/perintah saat bot mati) diputar ulang saat start; perintah di-dedup persisten, pembayaran/refund idempoten lewat ledger `charge_id`.
 - **Docker** memakai named volume `bot-data` (uid 1000) supaya tidak crash-loop karena kepemilikan folder. Migrasi data lama dari `./data`: `docker compose run --rm -v "$PWD/data:/lama" bot sh -c 'cp -a /lama/. /app/data/'` sebelum start pertama, atau tetap pakai bind-mount dengan `chown 1000:1000 data`. Status `unhealthy` tidak otomatis me-restart container — pasang monitoring eksternal bila perlu.
 
 ## 🇬🇧 English
@@ -311,7 +311,7 @@ Stars) · `/catalog` (browse the catalog; also `@bot keyword` inline anywhere)
 | *(send/forward a file or album)* | Link created automatically (album = one link) |
 | `/menu` | Inline-button admin menu |
 | `/genlink --expires 7d --max 100 --password x --once --alias name --price 50 --category Video --tags a,b --public --label text --force` | Link with custom rules; `--public` is required to appear in the catalog, `--category/--tags` are metadata only, `--price` sells via Stars (`--max` = per-buyer quota) |
-| `/batch <start> <end> [options]` | One link for a range of database-channel posts |
+| `/batch <start> <end> [options]` | **Owner only:** one link for a range of database-channel posts |
 | `/links` | Last 10 links + download statistics |
 | `/revoke <token\|alias\|#id>` | Revoke a link instantly |
 | `/publish` · `/unpublish <token\|alias\|#id>` | Show / hide a link in the catalog |
@@ -384,9 +384,9 @@ rewritten from scratch with a whole new league of features.
 
 - **Python ≥3.10** (3.12 recommended); use a venv.
 - Enable **inline mode** once in @BotFather for `@botname keyword` catalog search; `/catalog` and `/katalog` also work.
-- **Non-owner admins** manage only their own links; **broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund are owner-only**.
+- **Non-owner admins** manage only their own links; **/batch, broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund are owner-only**.
 - Revoking a paid link cascades to every buyer's private link (owner gets the affected-buyer list for refunds); extending the parent extends buyer links.
 - Passwords need ≥6 characters; 20 wrong guesses/10 min locks the link for 30 min with an owner alarm.
 - Partial deliveries use a per-item journal: retries send only the missing files; quota is returned only when zero files were delivered.
-- Offline updates replay on startup with persistent dedup for mutating handlers.
+- Offline updates replay on startup; commands use persistent dedup, payments/refunds are idempotent via the `charge_id` ledger.
 - Docker uses the named volume `bot-data` (uid 1000) to avoid bind-mount ownership crash-loops; migrate an old `./data` folder before first start (see Indonesian section) or `chown 1000:1000 data` if you keep a bind mount. An `unhealthy` status does not auto-restart the container.

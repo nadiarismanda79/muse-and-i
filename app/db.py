@@ -21,7 +21,7 @@ try:
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS links(
   id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT UNIQUE NOT NULL,
   created_by INTEGER NOT NULL, created_at INTEGER NOT NULL,
   expires_at INTEGER, max_downloads INTEGER, downloads INTEGER NOT NULL DEFAULT 0,
+  quota_used INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT, revoked INTEGER NOT NULL DEFAULT 0, label TEXT,
   alias TEXT, public INTEGER NOT NULL DEFAULT 0, category TEXT, tags TEXT,
   price_stars INTEGER, bound_user_id INTEGER,
@@ -84,6 +85,10 @@ CREATE TABLE IF NOT EXISTS processed_updates(
   update_key TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS password_guesses(
   link_id INTEGER NOT NULL, user_id INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_passwords(
+  user_id INTEGER NOT NULL, link_id INTEGER NOT NULL,
+  basis TEXT NOT NULL, expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL, PRIMARY KEY(user_id, link_id));
 CREATE TABLE IF NOT EXISTS broadcast_recipients(
   broadcast_id INTEGER NOT NULL REFERENCES broadcasts(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -105,6 +110,7 @@ _MIGRATION_COLUMNS = [
     ("links", "expiry_reminded", "INTEGER NOT NULL DEFAULT 0"),
     ("links", "parent_link_id", "INTEGER"),
     ("links", "password_locked_until", "INTEGER"),
+    ("links", "quota_used", "INTEGER NOT NULL DEFAULT 0"),
     ("deliveries", "attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("deliveries", "next_try", "INTEGER NOT NULL DEFAULT 0"),
     ("events", "partial", "INTEGER NOT NULL DEFAULT 0"),
@@ -320,6 +326,15 @@ class DB:
             # User lama dianggap sudah pernah /start (perilaku broadcast
             # lama dipertahankan); user baru hasil inline tidak.
             self.conn.execute("UPDATE users SET started_bot=1")
+        if version < 4:
+            # v4: downloads (statistik) dipisah dari quota_used (kuota).
+            # Backfill konservatif dari downloads, kecuali induk link
+            # berbayar: --max di sana kuota per pembeli (di bound link),
+            # counter induk hanya statistik penjualan.
+            self.conn.execute(
+                "UPDATE links SET quota_used=CASE "
+                "WHEN bound_user_id IS NOT NULL OR price_stars IS NULL "
+                "THEN downloads ELSE 0 END")
         # Alias duplikat beda kapital dari era sebelum unique index:
         # gagal dengan petunjuk jelas, bukan crash-loop misterius.
         dupes = self.conn.execute(
@@ -531,20 +546,23 @@ class DB:
             "WHERE i.file_unique_id=? AND l.revoked=0 "
             "AND l.bound_user_id IS NULL "
             "AND (l.expires_at IS NULL OR l.expires_at>?) "
-            "AND (l.max_downloads IS NULL OR l.downloads<l.max_downloads) "
+            "AND (l.price_stars IS NOT NULL OR l.max_downloads IS NULL "
+            "OR l.quota_used<l.max_downloads) "
             "ORDER BY l.id DESC LIMIT 1",
             (file_unique_id, now or int(time.time())))
 
     def reserve_download(self, link_id, now=None) -> bool:
         """Reservasi kuota atomik, sekaligus menolak link kedaluwarsa."""
         return self._run(
-            "UPDATE links SET downloads=downloads+1 WHERE id=? AND revoked=0 "
+            "UPDATE links SET downloads=downloads+1, "
+            "quota_used=quota_used+1 WHERE id=? AND revoked=0 "
             "AND (expires_at IS NULL OR expires_at>?) "
-            "AND (max_downloads IS NULL OR downloads<max_downloads)",
+            "AND (max_downloads IS NULL OR quota_used<max_downloads)",
             (link_id, now or int(time.time()))).rowcount > 0
 
     def release_download(self, link_id):
-        self._run("UPDATE links SET downloads=MAX(downloads-1,0) WHERE id=?",
+        self._run("UPDATE links SET downloads=MAX(downloads-1,0), "
+                  "quota_used=MAX(quota_used-1,0) WHERE id=?",
                   (link_id,))
 
     def record_download(self, link_id, user_id, partial=False):
@@ -592,14 +610,16 @@ class DB:
                     self.conn.commit()
                     return "resume"
                 if count_quota and link["max_downloads"] is not None \
-                        and link["downloads"] >= link["max_downloads"]:
+                        and link["quota_used"] >= link["max_downloads"]:
                     self.conn.rollback()
                     return "quota"
-                # Counter downloads selalu naik per siklus (statistik),
-                # kuota hanya membatasi bila count_quota.
+                # downloads selalu naik per siklus (statistik, termasuk
+                # admin/premium dan kredit induk); quota_used hanya naik
+                # bila siklus ini memotong kuota link itu sendiri.
                 self.conn.execute(
-                    "UPDATE links SET downloads=downloads+1 WHERE id=?",
-                    (link_id,))
+                    "UPDATE links SET downloads=downloads+1, "
+                    "quota_used=quota_used+? WHERE id=?",
+                    (1 if count_quota else 0, link_id))
                 if parent_id:
                     self.conn.execute(
                         "UPDATE links SET downloads=downloads+1 "
@@ -671,8 +691,9 @@ class DB:
                         "SELECT parent_link_id FROM links WHERE id=?",
                         (link_id,)).fetchone()
                     self.conn.execute(
-                        "UPDATE links SET downloads=MAX(downloads-1,0) "
-                        "WHERE id=?", (link_id,))
+                        "UPDATE links SET downloads=MAX(downloads-1,0), "
+                        "quota_used=MAX(quota_used-?,0) WHERE id=?",
+                        (1 if row["quota_counted"] else 0, link_id))
                     if link and link["parent_link_id"]:
                         self.conn.execute(
                             "UPDATE links SET "
@@ -756,6 +777,29 @@ class DB:
             "DELETE FROM password_guesses WHERE link_id=? AND user_id=?",
             (link_id, user_id))
 
+    # sesi password persisten: restart/offline tidak boleh membuat
+    # teks password admin jatuh ke admin_upload (ter-upload ke gudang).
+    def set_pending_password(self, user_id, link_id, basis, expires_at,
+                             now=None):
+        self._run(
+            "INSERT INTO pending_passwords(user_id,link_id,basis,"
+            "expires_at,created_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(user_id,link_id) DO UPDATE SET "
+            "basis=excluded.basis, expires_at=excluded.expires_at, "
+            "created_at=excluded.created_at",
+            (user_id, link_id, basis, int(expires_at),
+             int(now if now is not None else time.time())))
+
+    def pending_passwords(self, user_id):
+        return self._query(
+            "SELECT * FROM pending_passwords WHERE user_id=? "
+            "ORDER BY created_at DESC, expires_at DESC", (user_id,))
+
+    def delete_pending_password(self, user_id, link_id):
+        self._run(
+            "DELETE FROM pending_passwords WHERE user_id=? AND link_id=?",
+            (user_id, link_id))
+
     def prune_events(self, retention_days: int, now=None) -> int:
         if retention_days <= 0:
             return 0
@@ -776,6 +820,12 @@ class DB:
         out["password_guesses"] = self._run(
             "DELETE FROM password_guesses WHERE at<?",
             (now - 86400,)).rowcount
+        # Sesi password kedaluwarsa disimpan 7 hari: teks password yang
+        # tiba terlambat (offline/restart) tetap dikonsumsi sebagai
+        # percobaan password, bukan ter-upload sebagai file admin.
+        out["pending_passwords"] = self._run(
+            "DELETE FROM pending_passwords WHERE expires_at<?",
+            (now - 7 * 86400,)).rowcount
         out["broadcast_recipients"] = self._run(
             "DELETE FROM broadcast_recipients WHERE broadcast_id IN "
             "(SELECT id FROM broadcasts WHERE done_at IS NOT NULL "
@@ -925,7 +975,8 @@ class DB:
                 "SELECT COUNT(*) FROM links WHERE revoked=0 "
                 "AND bound_user_id IS NULL "
                 "AND (expires_at IS NULL OR expires_at>?) "
-                "AND (max_downloads IS NULL OR downloads<max_downloads)",
+                "AND (price_stars IS NOT NULL OR max_downloads IS NULL "
+                "OR quota_used<max_downloads)",
                 (now,)),
             "links_total": q("SELECT COUNT(*) FROM links "
                              "WHERE bound_user_id IS NULL"),
@@ -1112,7 +1163,7 @@ class DB:
         if bound["expires_at"] is not None and bound["expires_at"] <= now:
             return False
         if bound["max_downloads"] is not None \
-                and bound["downloads"] >= bound["max_downloads"]:
+                and bound["quota_used"] >= bound["max_downloads"]:
             # Kuota habis, kecuali ada siklus parsial yang belum selesai
             # (retry item gagal tidak memotong kuota lagi).
             row = self._one(
@@ -1232,7 +1283,12 @@ class DB:
     # tidak pernah tampil.
     _CATALOG_WHERE = ("revoked=0 AND bound_user_id IS NULL AND public=1 "
                       "AND (expires_at IS NULL OR expires_at>?) "
-                      "AND (max_downloads IS NULL OR downloads<max_downloads)")
+                      # Link berbayar: --max adalah kuota per pembeli
+                      # (di bound link), bukan kuota induk — counter
+                      # induk tidak boleh menyembunyikannya dari katalog.
+                      "AND (price_stars IS NOT NULL "
+                      "OR max_downloads IS NULL "
+                      "OR quota_used<max_downloads)")
 
     def catalog_eligible(self, link, now=None) -> bool:
         if not link:
@@ -1242,8 +1298,9 @@ class DB:
             link["public"] and not link["revoked"]
             and link["bound_user_id"] is None
             and (link["expires_at"] is None or link["expires_at"] > now)
-            and (link["max_downloads"] is None
-                 or link["downloads"] < link["max_downloads"]))
+            and (link["price_stars"] is not None
+                 or link["max_downloads"] is None
+                 or link["quota_used"] < link["max_downloads"]))
 
     def catalog_categories(self, now=None):
         # Kategori bernama "Umum" TIDAK menyatu dengan tanpa-kategori:

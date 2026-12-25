@@ -1208,6 +1208,205 @@ if HAS_PYROGRAM:
                 await app._handlers["password_reply"](app, pw)
             self.assertEqual(app.copies, [])
 
+    class Gelombang1RegressionTest(unittest.IsolatedAsyncioTestCase):
+        """Regresi audit Gelombang 1: /batch owner-only, quota_used,
+        claim-first pembayaran, sesi password persisten, lock delivery,
+        token sebelum alias."""
+
+        async def test_batch_owner_only(self):
+            app, db, _ = make_app()
+            admin = FakeUser(2)  # admin non-owner
+            msg = FakeMessage(admin, command=["batch", "1", "501",
+                                              "--public"])
+            await app._handlers["batch"](app, msg)
+            self.assertTrue(any("owner" in t for t, _ in msg.replies))
+            self.assertEqual(db.stats()["links_total"], 0)
+            # Owner tetap bisa.
+            owner = FakeUser(1)
+            for mid in (10, 11):
+                m = FakeMessage(owner)
+                m.id = mid
+                app.history.append(m)
+            msg = FakeMessage(owner, command=["batch", "10", "11"])
+            await app._handlers["batch"](app, msg)
+            self.assertEqual(db.stats()["links_total"], 1)
+            self.assertEqual(db.stats()["files"], 2)
+            from app.bot import HELP_TEXT
+            self.assertGreater(HELP_TEXT.index("/batch"),
+                               HELP_TEXT.index("**Owner saja**"))
+
+        async def test_admin_test_does_not_burn_once_quota(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], max_downloads=1)
+            owner, user, user2 = FakeUser(1), FakeUser(3), FakeUser(4)
+            await app._open_link(FakeMessage(owner),
+                                 db.get_link_by_id(lid), owner)
+            row = db.get_link_by_id(lid)
+            self.assertEqual((row["downloads"], row["quota_used"]), (1, 0))
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
+            self.assertEqual(len(app.copies), 2)  # penerima sah dapat
+            row = db.get_link_by_id(lid)
+            self.assertEqual((row["downloads"], row["quota_used"]), (2, 1))
+            msg = FakeMessage(user2)
+            await app._open_link(msg, db.get_link_by_id(lid), user2)
+            self.assertEqual(len(app.copies), 2)  # kuota kini habis
+            self.assertTrue(any("Kuota" in t for t, _ in msg.replies))
+
+        async def test_paid_public_max1_stays_in_catalog(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], price_stars=50,
+                                 max_downloads=1, label="Ebook",
+                                 public=True)
+            for uid in (3, 4):  # dua pembeli berurutan
+                await app._handlers["paid"](
+                    app, payment_msg(FakeUser(uid), f"link:{lid}:50", 50,
+                                     f"charge-{uid}"))
+                # --max = kuota per pembeli: katalog tidak boleh hilang
+                # setelah pembeli pertama.
+                self.assertEqual(
+                    [r["id"] for r in db.catalog_links()], [lid])
+                self.assertTrue(db.catalog_eligible(
+                    db.get_link_by_id(lid)))
+            self.assertEqual(len(app.copies), 2)
+            parent = db.get_link_by_id(lid)
+            self.assertEqual(
+                (parent["downloads"], parent["quota_used"]), (2, 0))
+
+        def test_quota_migration_v3_backfill(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "bot.db")
+                db = DB(path)
+                free = db.create_link(hash_token(new_token()), 1,
+                                      [(1, "u", "f")], max_downloads=5)
+                paid = db.create_link(hash_token(new_token()), 1,
+                                      [(2, "v", "g")], price_stars=50,
+                                      max_downloads=1)
+                bound = db.create_link(hash_token(new_token()), 1,
+                                       [(2, "v", "g")], max_downloads=1,
+                                       bound_user_id=9,
+                                       parent_link_id=paid)
+                db._run("UPDATE links SET downloads=3, quota_used=99 "
+                        "WHERE id=?", (free,))
+                db._run("UPDATE links SET downloads=7, quota_used=99 "
+                        "WHERE id=?", (paid,))
+                db._run("UPDATE links SET downloads=1, quota_used=99 "
+                        "WHERE id=?", (bound,))
+                db._run("UPDATE meta SET value='3' "
+                        "WHERE key='schema_version'")
+                db.close()
+                db = DB(path)  # migrasi v3 -> v4
+                self.assertEqual(db.get_link_by_id(free)["quota_used"], 3)
+                self.assertEqual(db.get_link_by_id(paid)["quota_used"], 0)
+                self.assertEqual(db.get_link_by_id(bound)["quota_used"], 1)
+                db.close()
+
+        def test_abort_returns_quota_only_if_counted(self):
+            db = DB(":memory:")
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(1, "u", "f")], max_downloads=1)
+            self.assertEqual(
+                db.reserve_delivery(lid, 1, count_quota=False), "new")
+            db.abort_delivery(lid, 1)
+            row = db.get_link_by_id(lid)
+            self.assertEqual((row["downloads"], row["quota_used"]), (0, 0))
+            self.assertEqual(
+                db.reserve_delivery(lid, 3, count_quota=True), "new")
+            db.abort_delivery(lid, 3)
+            row = db.get_link_by_id(lid)
+            self.assertEqual((row["downloads"], row["quota_used"]), (0, 0))
+
+        async def test_payment_handlers_not_claim_first(self):
+            app, db, _ = make_app()
+            self.assertNotIn("paid", app._mutating_handlers)
+            self.assertNotIn("payment_refunded", app._mutating_handlers)
+            self.assertIn("genlink", app._mutating_handlers)
+            self.assertIn("batch", app._mutating_handlers)
+
+        async def test_password_session_survives_restart(self):
+            from pyrogram import StopPropagation
+            app, db, cfg = make_app()
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "f")],
+                password_hash=hash_password("rahasia"))
+            admin = FakeUser(1)
+            await app._open_link(FakeMessage(admin),
+                                 db.get_link_by_id(lid), admin)
+            self.assertEqual(len(db.pending_passwords(1)), 1)
+            # Restart: client baru, database yang sama.
+            app2 = build_client(cfg, client_factory=FakeClient, db=db)
+            # Password salah pun dikonsumsi, bukan ter-upload.
+            pw = FakeMessage(admin, text="salah123")
+            with self.assertRaises(StopPropagation):
+                await app2._handlers["password_reply"](app2, pw)
+            self.assertEqual(db.stats()["links_total"], 1)
+            self.assertEqual(app2.copies, [])
+            # Password benar: file terkirim, tidak ada link baru.
+            pw = FakeMessage(admin, text="rahasia")
+            with self.assertRaises(StopPropagation):
+                await app2._handlers["password_reply"](app2, pw)
+            self.assertEqual(len(app2.copies), 1)
+            self.assertEqual(db.stats()["links_total"], 1)
+            self.assertEqual(db.pending_passwords(1), [])
+
+        async def test_expired_password_session_not_uploaded(self):
+            from pyrogram import StopPropagation
+            app, db, _ = make_app()
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "f")],
+                password_hash=hash_password("rahasia"))
+            db.set_pending_password(1, lid, "token",
+                                    int(time.time()) - 60)
+            pw = FakeMessage(FakeUser(1), text="rahasia")
+            with self.assertRaises(StopPropagation):
+                await app._handlers["password_reply"](app, pw)
+            self.assertTrue(any("kedaluwarsa" in t for t, _ in pw.replies))
+            self.assertEqual(db.stats()["links_total"], 1)
+            self.assertEqual(app.copies, [])
+
+        async def test_concurrent_deliver_once_not_duplicated(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], max_downloads=1)
+            orig_copy = app.copy_message
+
+            async def slow_copy(chat_id, from_chat_id, message_id,
+                                **kwargs):
+                await asyncio.sleep(0.05)
+                return await orig_copy(chat_id, from_chat_id, message_id,
+                                       **kwargs)
+            app.copy_message = slow_copy
+            user = FakeUser(3)
+            msg1, msg2 = FakeMessage(user), FakeMessage(user)
+            await asyncio.gather(
+                app._open_link(msg1, db.get_link_by_id(lid), user),
+                app._open_link(msg2, db.get_link_by_id(lid), user))
+            self.assertEqual(len(app.copies), 1)
+            row = db.get_link_by_id(lid)
+            self.assertEqual((row["downloads"], row["quota_used"]), (1, 1))
+            replies = [t for m in (msg1, msg2) for t, _ in m.replies]
+            self.assertTrue(any("Kuota" in t for t in replies))
+
+        async def test_alias_case_variant_cannot_hijack_token(self):
+            app, db, _ = make_app()
+            token = "AbCdEfGhIjKlMnOpQrStUvWx"
+            lid = db.create_link(hash_token(token), 1, [(10, "u", "asli")])
+            hijack = db.create_link(hash_token(new_token()), 2,
+                                    [(11, "v", "bajakan")],
+                                    alias=token.lower())
+            user = FakeUser(3)
+            msg = FakeMessage(user, text=f"/start {token}")
+            await app._handlers["start"](app, msg)
+            self.assertEqual([c[2] for c in app.copies], [10])
+            # /revoke dengan token asli mencabut link asli, bukan alias.
+            owner = FakeUser(1)
+            msg = FakeMessage(owner, command=["revoke", token])
+            await app._handlers["revoke"](app, msg)
+            self.assertTrue(db.get_link_by_id(lid)["revoked"])
+            self.assertFalse(db.get_link_by_id(hijack)["revoked"])
+
 
 if __name__ == "__main__":
     unittest.main()

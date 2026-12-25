@@ -186,11 +186,13 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     }
     # Pending per (user, link): panel link pertama tidak bisa mengirim
     # link kedua, dan sebaliknya.
-    pending_password: dict[tuple[int, int], float] = {}
-    pending_password_basis: dict[tuple[int, int], str] = {}
     pending_delivery: set[tuple[int, int]] = set()
     pending_delivery_at: dict[tuple[int, int], float] = {}
     pending_delivery_basis: dict[tuple[int, int], str] = {}
+    # Lock per (link, user): klik konkuren tidak boleh mengirim dobel
+    # dengan satu potongan kuota (reservasi kedua berstatus resume).
+    delivery_locks: dict[tuple[int, int], asyncio.Lock] = {}
+    delivery_lock_refs: dict[tuple[int, int], int] = {}
     broadcast_lock = asyncio.Lock()
     upload_lock = asyncio.Lock()
     fsub_check_failures: dict[tuple[int, int], int] = {}
@@ -215,14 +217,17 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     factory = client_factory or Client
     # skip_updates=False: update yang tiba saat bot offline (pembayaran,
     # refund, perintah admin) diputar ulang saat start; handler mutating
-    # di-dedup persisten supaya replay tidak menggandakan efek.
+    # di-dedup persisten supaya replay tidak menggandakan efek — kecuali
+    # pembayaran/refund, yang idempoten lewat ledger charge_id.
     app = factory("muse-and-i", api_id=cfg.api_id, api_hash=cfg.api_hash,
                   bot_token=cfg.bot_token, workdir=workdir,
                   skip_updates=False)
     admin = filters.user(list(cfg.admin_ids))
     handlers: dict[str, object] = {}
+    mutating_handlers: set[str] = set()
     app._db = db
     app._handlers = handlers
+    app._mutating_handlers = mutating_handlers
 
     # -- pembungkus handler: tidak ada kegagalan senyap -------------------
     async def alarm_owner(text: str, key: str | None = None,
@@ -240,6 +245,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     def on_message(filter_, group=0, mutating=False):
         def decorator(func):
             handlers[func.__name__] = func
+            if mutating:
+                mutating_handlers.add(func.__name__)
 
             async def wrapped(client, msg):
                 if mutating:
@@ -273,6 +280,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     def on_callback(filter_, mutating=False):
         def decorator(func):
             handlers[func.__name__] = func
+            if mutating:
+                mutating_handlers.add(func.__name__)
 
             async def wrapped(client, query):
                 if mutating and getattr(query, "id", None):
@@ -679,7 +688,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                 raise
 
     # -- pengiriman file -------------------------------------------------------
-    async def deliver(msg, link, user=None, count_quota: bool = True) -> bool:
+    async def _deliver_once(msg, link, user=None,
+                            count_quota: bool = True) -> bool:
         """Kirim file dengan jurnal per item.
 
         Kuota/counter direservasi atomik bersama baris reservasi.
@@ -803,6 +813,21 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                     f"🔔 **{name}** baru diunduh {who}{extra}.")
         return True
 
+    async def deliver(msg, link, user=None, count_quota: bool = True) -> bool:
+        user = user or msg.from_user
+        key = (link["id"], user.id)
+        lock = delivery_locks.setdefault(key, asyncio.Lock())
+        delivery_lock_refs[key] = delivery_lock_refs.get(key, 0) + 1
+        try:
+            async with lock:
+                return await _deliver_once(msg, link, user=user,
+                                           count_quota=count_quota)
+        finally:
+            delivery_lock_refs[key] -= 1
+            if delivery_lock_refs[key] <= 0:
+                delivery_lock_refs.pop(key, None)
+                delivery_locks.pop(key, None)
+
     # -- gerbang otorisasi terpusat --------------------------------------------
     async def authorize(user, link, basis: str, password_ok: bool = False):
         """Return (keputusan, missing_channels, count_quota).
@@ -911,8 +936,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                 f"{format_duration(max(0, until - int(now())))}.")
             return
         if decision == "password":
-            pending_password[(user.id, link["id"])] = now() + 600
-            pending_password_basis[(user.id, link["id"])] = basis
+            db.set_pending_password(user.id, link["id"], basis,
+                                    int(now()) + 600, now=int(now()))
             await msg.reply("🔐 Link ini dilindungi password. "
                             "Kirim password-nya:")
             return
@@ -936,12 +961,16 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         await deliver(msg, link, user=user, count_quota=count_quota)
 
     async def handle_token(msg, token: str) -> None:
-        link = db.get_link_by_alias(token)
+        # Token persis dicek SEBELUM alias: alias dicocokkan NOCASE,
+        # jadi alias beda kapital dari token orang lain tidak boleh
+        # membajak link aslinya.
+        link = db.get_link(hash_token(token)) \
+            if valid_token_format(token) else None
         if not link:
-            if not valid_token_format(token):
-                await msg.reply("Link tidak valid.")
-                return
-            link = db.get_link(hash_token(token))
+            link = db.get_link_by_alias(token)
+        if not link and not valid_token_format(token):
+            await msg.reply("Link tidak valid.")
+            return
         await open_link(msg, link, msg.from_user, basis="token")
 
     # -- Toko (Telegram Stars) -------------------------------------------------
@@ -1172,8 +1201,11 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         bound = db.get_link_by_id(bound_id)
         await open_link(msg, bound, user, basis="purchase", skip_ads=True)
 
-    @on_message(filters.successful_payment & filters.private,
-                mutating=True)
+    # paid & payment_refunded SENGAJA tanpa mutating=True: claim_update
+    # dicatat sebelum handler jalan, jadi crash di celah itu membuat
+    # replay pembayaran di-skip permanen tanpa jejak ledger. Keduanya
+    # sudah idempoten lewat charge_id UNIQUE di ledger.
+    @on_message(filters.successful_payment & filters.private)
     async def paid(_, msg: Message):
         pay = msg.successful_payment
         user = msg.from_user
@@ -1205,7 +1237,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     refund_filter = filters.create(
         lambda _f, _c, m: bool(getattr(m, "payment_refunded", None)))
 
-    @on_message(refund_filter & filters.private, mutating=True)
+    @on_message(refund_filter & filters.private)
     async def payment_refunded(_, msg: Message):
         refund = msg.payment_refunded
         row = db.mark_refunded(refund.telegram_payment_charge_id,
@@ -1662,7 +1694,10 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     @on_message(filters.command("batch") & filters.private & admin,
                 mutating=True)
     async def batch(_, msg: Message):
-        if not await require_admin(msg):
+        # Owner saja: /batch membaca rentang ID apa pun di DB channel,
+        # dan tidak ada metadata pemilik per item — admin non-owner
+        # bisa membungkus file admin lain jadi link gratis publik.
+        if not await require_owner(msg):
             return
         args = msg.command[1:]
         nums = args[:2] if len(args) >= 2 and \
@@ -1764,7 +1799,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             text = text.split("start=", 1)[1].split("&")[0]
         if text.startswith("#"):
             text = text[1:]
-        link = db.get_link_by_alias(text) or db.get_link(hash_token(text))
+        # Token persis sebelum alias NOCASE (anti-bajak beda kapital).
+        link = db.get_link(hash_token(text)) or db.get_link_by_alias(text)
         if not link and text.isdigit() and int(text) <= 2**63 - 1:
             link = db.get_link_by_id(int(text))
         return link
@@ -2181,8 +2217,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                 & ~filters.command(ALL_COMMANDS), group=-1)
     async def password_reply(_, msg: Message):
         user_id = msg.from_user.id
-        keys = [k for k in pending_password if k[0] == user_id]
-        if not keys:
+        sessions = db.pending_passwords(user_id)
+        if not sessions:
             if user_id in cfg.admin_ids:
                 raise ContinuePropagation  # biar admin_upload yang menangani
             return
@@ -2193,15 +2229,15 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             touch(msg.from_user)
             if db.is_banned(user_id):
                 return
-            key = max(keys, key=lambda k: pending_password[k])
-            if pending_password[key] < now():
-                pending_password.pop(key, None)
-                pending_password_basis.pop(key, None)
+            session = sessions[0]  # sesi terbaru
+            link_id = session["link_id"]
+            if session["expires_at"] < now():
+                db.delete_pending_password(user_id, link_id)
                 await msg.reply(
                     "⌛ Sesi password kedaluwarsa. Buka lagi link-nya.")
                 return
-            link = db.get_link_by_id(key[1])
-            locked_until = db.password_locked_until(key[1])
+            link = db.get_link_by_id(link_id)
+            locked_until = db.password_locked_until(link_id)
             if locked_until > now():
                 await msg.reply(
                     "🔒 Link dikunci sementara karena terlalu banyak "
@@ -2217,9 +2253,9 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                     verify_password, msg.text.strip(),
                     link["password_hash"])
             if ok:
-                pending_password.pop(key, None)
-                saved_basis = pending_password_basis.pop(key, None)
-                db.clear_password_guesses(key[1], user_id)
+                db.delete_pending_password(user_id, link_id)
+                saved_basis = session["basis"]
+                db.clear_password_guesses(link_id, user_id)
                 basis = saved_basis or (
                     "purchase" if link["bound_user_id"] == user_id
                     else "token")
@@ -2228,13 +2264,13 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                                 skip_ads=(basis == "purchase"))
             else:
                 _count, new_lock = db.record_password_guess(
-                    key[1], user_id, now=int(now()))
+                    link_id, user_id, now=int(now()))
                 if new_lock:
                     await alarm_owner(
-                        f"🚨 Link #{key[1]} dikunci 30 menit: 20 tebakan "
+                        f"🚨 Link #{link_id} dikunci 30 menit: 20 tebakan "
                         "password salah dalam 10 menit (kemungkinan "
                         "brute-force terdistribusi).",
-                        key=f"pw-lock:{key[1]}")
+                        key=f"pw-lock:{link_id}")
                     await msg.reply(
                         "🔒 Terlalu banyak tebakan salah; link dikunci "
                         "30 menit.")
@@ -2383,10 +2419,6 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                 log.info("retensi events: %s baris lama dihapus", pruned)
             for limiter in limiters.values():
                 limiter.prune()
-            stale = [k for k, exp in pending_password.items() if exp < now()]
-            for k in stale:
-                pending_password.pop(k, None)
-                pending_password_basis.pop(k, None)
             stale = [k for k, exp in pending_delivery_at.items()
                      if exp < now()]
             for k in stale:
@@ -2525,7 +2557,6 @@ Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
   • `--price` menjual via Stars; `--max` = kuota unduh per pembeli
   • `--password` minimal 6 karakter; 20 tebakan salah/10 menit mengunci link 30 menit
   • admin non-owner hanya mengelola link buatannya sendiri
-/batch — `/batch <id_awal> <id_akhir> [opsi sama seperti /genlink]`
 /links — 10 link terakhir + statistik unduh (admin non-owner: milik sendiri)
 /revoke — `/revoke <token|alias|#id>` (link berbayar: akses pembeli ikut tercabut)
 /publish · /unpublish — tampilkan / tarik link dari katalog
@@ -2535,6 +2566,7 @@ Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
 /ban · /unban — `/ban <user_id>` (ban admin khusus owner)
 
 **Owner saja**
+/batch — `/batch <id_awal> <id_akhir> [opsi sama seperti /genlink]`
 /broadcast — reply pesan atau `/broadcast teks` (antrean persisten)
 /cancelbroadcast — `/cancelbroadcast <id>`
 /resetfsub — `/resetfsub <user_id>` reset assignment force-subscribe
