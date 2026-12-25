@@ -111,7 +111,7 @@ def register(ctx):
             elif param == "premium":
                 await ctx.show_premium_plans(msg, msg.from_user.id)
             elif param == "vip":
-                await ctx.show_vip_menu(msg, msg.from_user)
+                await ctx.show_vip_menu(msg, msg.from_user.id)
             elif param.startswith("catalog_") and param[8:].isdigit() \
                     and int(param[8:]) <= 2**63 - 1:
                 link = ctx.db.get_link_by_id(int(param[8:]))

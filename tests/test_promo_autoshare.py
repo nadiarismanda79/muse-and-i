@@ -428,7 +428,10 @@ class PromoAndAutoShareHandlerTest(unittest.IsolatedAsyncioTestCase):
         await app._handlers["coverdel"](app, m_del)
         self.assertEqual(db.list_promo_images("anime"), [])
 
-        # Deep-link /start premium & /start vip
+        # Deep-link /start premium & /start vip (dengan channel VIP aktif)
+        db.upsert_vip_channel(
+            -1009901, "VIP Koleksi", "Akses privat", "30:50",
+            "https://t.me/+vip9901", 1)
         u = FakeUser(3)
         m_prem = FakeMessage(u, text="/start premium",
                              command=["start", "premium"])
@@ -437,6 +440,8 @@ class PromoAndAutoShareHandlerTest(unittest.IsolatedAsyncioTestCase):
         m_vip = FakeMessage(u, text="/start vip", command=["start", "vip"])
         await app._handlers["start"](app, m_vip)
         self.assertTrue(m_vip.replies)
+        self.assertIn("VIP Koleksi", m_vip.replies[0][0])
+        self.assertNotIn("Terjadi gangguan", m_vip.replies[0][0])
 
         # Preflight menolak overlap channel VIP aktif
         db.upsert_vip_channel(
