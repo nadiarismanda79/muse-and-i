@@ -388,6 +388,10 @@ if HAS_PYROGRAM:
             await app._handlers["fsub_retry_button"](app, q1)
             self.assertFalse(fsub_msg.deleted)
             self.assertTrue(q1.answers[-1][1].get("show_alert"))
+            self.assertEqual(
+                q1.answers[-1][0][0],
+                "Verifikasi belum selesai. Masih ada 1 channel "
+                "yang harus kamu ikuti. Join dulu lalu tap lagi.")
             self.assertEqual(len(fsub_msg.markup_edits), 1)
             rem_join = [b.text for row in fsub_msg.markup_edits[0].inline_keyboard
                         for b in row if b.url]

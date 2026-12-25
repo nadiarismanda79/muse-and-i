@@ -19,6 +19,7 @@ from pyrogram.errors import FloodWait
 from ..parsing import CARD_SEP
 from ..rich_ui import RichButton, esc
 from ..storage.promo import normalize_promo_category
+from ..tokens import format_duration
 
 log = logging.getLogger("muse-and-i")
 
@@ -175,39 +176,46 @@ def decode_cover(raw: str | None) -> tuple[str, str] | None:
 
 
 def build_promo_caption(ctx, *, body: str | None, items_count: int = 1,
+                        ttl: int | None = None,
                         price_stars: int | None = None,
                         category: str | None = None,
                         tags: str | None = None) -> tuple[str, str]:
     """Bangun (html_caption, plain_caption) promo bersih <= 1024 karakter."""
     body_text = (body or "").strip() or ctx.cfg.auto_share_default_caption
-    meta_parts: list[str] = []
-    if items_count and items_count > 1:
-        meta_parts.append(f"{items_count} file")
+    count = max(1, int(items_count or 1))
+    aktif_label = ("Aktif selamanya" if ttl is None
+                   else f"Aktif {format_duration(ttl)}")
+    konten_parts = [f"{count} file", aktif_label]
     if price_stars:
-        meta_parts.append(f"{price_stars} Stars")
-    if category and str(category).strip():
-        meta_parts.append(" ".join(str(category).split()).strip())
-    if tags and str(tags).strip():
-        cleaned_tags = [
-            f"#{t.strip().lstrip('#')}"
-            for t in str(tags).replace(";", ",").split(",")
-            if t.strip().lstrip("#")
-        ]
-        if cleaned_tags:
-            meta_parts.append(" ".join(cleaned_tags[:5]))
-    meta_block = (" · ".join(meta_parts)) if meta_parts else ""
-    footer_text = (ctx.cfg.auto_share_promo_footer or "").strip()
+        konten_parts.append(f"{price_stars} Stars")
+    meta_lines = [f"▸ Konten : {' · '.join(konten_parts)}"]
 
-    suffix_parts: list[str] = []
-    if meta_block:
-        suffix_parts.append(f"\n\n{meta_block}")
+    cat_text = (" ".join(str(category).split()).strip()
+                if category and str(category).strip() else "")
+    cleaned_tags = (
+        [f"#{t.strip().lstrip('#')}"
+         for t in str(tags).replace(";", ",").split(",")
+         if t.strip().lstrip("#")]
+        if tags and str(tags).strip() else []
+    )
+    if cat_text and cleaned_tags:
+        meta_lines.append(
+            f"▸ Kategori : {cat_text} · {' '.join(cleaned_tags[:5])}")
+    elif cat_text:
+        meta_lines.append(f"▸ Kategori : {cat_text}")
+    elif cleaned_tags:
+        meta_lines.append(f"▸ Tag : {' '.join(cleaned_tags[:5])}")
+
+    footer_text = (ctx.cfg.auto_share_promo_footer or "").strip()
+    suffix_parts = ["\n\n" + "\n".join(meta_lines)]
     if footer_text:
-        suffix_parts.append(f"\n{CARD_SEP}\n{footer_text}")
+        suffix_parts.append(f"\n{CARD_SEP}\n\n{footer_text}")
     suffix = "".join(suffix_parts)
 
     max_body = MAX_PHOTO_CAPTION - len(suffix)
     if max_body < 20:
-        suffix = f"\n{CARD_SEP}\n{footer_text}"[:MAX_PHOTO_CAPTION // 2] if footer_text else ""
+        suffix = (f"\n{CARD_SEP}\n\n{footer_text}"[:MAX_PHOTO_CAPTION // 2]
+                  if footer_text else "")
         max_body = MAX_PHOTO_CAPTION - len(suffix)
     if len(body_text) > max_body:
         body_text = body_text[:max(0, max_body - 3)].rstrip() + "..."

@@ -105,7 +105,7 @@ def register(ctx):
             lines.append("Siap dibagikan. QR code dikirim di bawah ini.")
         else:
             lines.append("Siap dibagikan.")
-        return "\n".join(lines), url, link_id, username
+        return "\n".join(lines), url, link_id, username, ttl
 
     async def reply_link(msg, items, opts, video: bool = False,
                          uploaded_photo_id: str | None = None,
@@ -113,7 +113,7 @@ def register(ctx):
         cover = resolve_promo_cover(
             ctx, uploaded_photo_id=uploaded_photo_id,
             category=opts.get("category"))
-        text, url, link_id, username = await make_link(
+        text, url, link_id, username, ttl = await make_link(
             msg, items, opts, video=video, cover_source=encode_cover(cover))
 
         preview_mode = ctx.cfg.link_preview_mode
@@ -131,7 +131,7 @@ def register(ctx):
         promo_btns = None
         if need_promo:
             html_cap, plain_cap = build_promo_caption(
-                ctx, body=raw_caption, items_count=len(items),
+                ctx, body=raw_caption, items_count=len(items), ttl=ttl,
                 price_stars=opts.get("price"), category=opts.get("category"),
                 tags=opts.get("tags"))
             promo_btns = promo_card_buttons(url, username)

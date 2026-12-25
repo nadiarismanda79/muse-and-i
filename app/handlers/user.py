@@ -192,8 +192,8 @@ def register(ctx):
         missing = await force_sub_ok(ctx, user.id)
         if missing:
             await query.answer(
-                f"Belum lengkap — masih {len(missing)} channel yang belum "
-                "kamu join. Join dulu lalu tap lagi.",
+                f"Verifikasi belum selesai. Masih ada {len(missing)} channel "
+                "yang harus kamu ikuti. Join dulu lalu tap lagi.",
                 show_alert=True)
             markup = await force_sub_markup(
                 ctx, missing, retry_link_id=link_id)

@@ -216,23 +216,27 @@ class CoverResolverAndCaptionTest(unittest.TestCase):
                      db_channel=-1001)
         ctx = types.SimpleNamespace(cfg=cfg)
 
-        # Tanpa caption -> pakai template default + footer Premium/VIP
+        # Tanpa caption -> pakai template default + Konten + footer Draft B
         html_c, plain_c = build_promo_caption(
-            ctx, body=None, items_count=1, price_stars=None,
+            ctx, body=None, items_count=1, ttl=None, price_stars=None,
             category=None, tags=None)
         self.assertIn(cfg.auto_share_default_caption, plain_c)
+        self.assertIn("▸ Konten : 1 file · Aktif selamanya", plain_c)
+        self.assertIn("────────────────────\n\nMau langsung buka tanpa ribet?",
+                      plain_c)
         self.assertIn("Premium", plain_c)
         self.assertIn("Channel VIP", plain_c)
         for emoji in DECORATIVE_EMOJIS:
             self.assertNotIn(emoji, plain_c)
 
-        # Dengan caption -> caption asli + metadata + footer
+        # Dengan caption -> caption asli + Konten + Kategori + footer Draft B
         html_c2, plain_c2 = build_promo_caption(
             ctx, body="Episode <1> & Spesial", items_count=3,
-            price_stars=50, category="Anime", tags="hd,indo")
+            ttl=7 * 86400, price_stars=50, category="Anime", tags="hd,indo")
         self.assertIn("Episode <1> & Spesial", plain_c2)
         self.assertIn("Episode &lt;1&gt; &amp; Spesial", html_c2)
-        self.assertIn("3 file · 50 Stars · Anime · #hd #indo", plain_c2)
+        self.assertIn("▸ Konten : 3 file · Aktif 7 hari · 50 Stars", plain_c2)
+        self.assertIn("▸ Kategori : Anime · #hd #indo", plain_c2)
 
         # Caption super panjang -> dipotong aman <= 1024 karakter
         _, plain_long = build_promo_caption(

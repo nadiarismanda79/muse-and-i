@@ -276,10 +276,10 @@ class Config:
         "buka filenya."
     )
     auto_share_promo_footer: str = (
-        "Tanpa antre, tanpa ribet.\n"
-        "Aktifkan Premium untuk buka konten langsung tanpa join channel "
-        "& tanpa sponsor, atau masuk Channel VIP untuk akses koleksi "
-        "private eksklusif."
+        "Mau langsung buka tanpa ribet?\n"
+        "Aktifkan Premium untuk akses instan bebas join channel & sponsor, "
+        "atau gabung Channel VIP untuk koleksi private eksklusif yang update "
+        "rutin."
     )
     link_preview_mode: str = "promo"  # promo | qr | none
     promo_images_dir: str = "images"

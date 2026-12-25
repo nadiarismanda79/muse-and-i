@@ -209,8 +209,10 @@ def register(ctx):
             bot_username = await ctx.bot_username()
             url = f"https://t.me/{bot_username}?start={link['alias']}"
             items = ctx.db.link_items(link_id)
+            rem_ttl = (max(1, int(link["expires_at"]) - int(ctx.now()))
+                       if link["expires_at"] else None)
             html_cap, plain_cap = build_promo_caption(
-                ctx, body=link["label"], items_count=len(items),
+                ctx, body=link["label"], items_count=len(items), ttl=rem_ttl,
                 price_stars=link["price_stars"], category=link["category"],
                 tags=link["tags"])
             cover = decode_cover(link["cover_source"])
