@@ -2,14 +2,14 @@
 
 Skema berversi (tabel meta); database lama dimigrasi di tempat saat
 start, dan migrasi pengubah perilaku hanya jalan saat naik versi.
-SCHEMA_VERSION v6 menambahkan channel private VIP hybrid + alltime.
+SCHEMA_VERSION v7 menambahkan pelacakan kuota harian CS AI (cs_usage).
 """
 from __future__ import annotations
 
 
 # Batas hidup retry pengiriman parsial: lewat ini reservasi partial
 # dianggap selesai (pembeli boleh beli ulang, baris dibersihkan prune).
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 PARTIAL_DELIVERY_TTL_SECONDS = 7 * 86400
 
@@ -106,6 +106,10 @@ CREATE TABLE IF NOT EXISTS vip_members(
   status TEXT NOT NULL DEFAULT 'member', joined_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL, reminded_until INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(channel_id, user_id));
+CREATE TABLE IF NOT EXISTS cs_usage(
+  user_id INTEGER NOT NULL, day TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(user_id, day));
 """
 
 # Kolom yang mungkin belum ada di database lama: (tabel, kolom, definisi)

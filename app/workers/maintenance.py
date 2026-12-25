@@ -105,7 +105,10 @@ async def process_cleanup_once(ctx) -> None:
             purchase = ctx.db.get_purchase(purchase["charge_id"])
         parsed = parse_payload(ctx, purchase["payload"] or "")
         try:
-            if parsed[0] == "premium":
+            if parsed[0] == "donate":
+                ctx.db.fulfill_donation(
+                    purchase["charge_id"], purchase["user_id"])
+            elif parsed[0] == "premium":
                 fallback = (parsed[2] if parsed[2] is not None
                             else ctx.cfg.premium_days)
                 days = (purchase["premium_days"]
@@ -210,6 +213,10 @@ async def process_cleanup_once(ctx) -> None:
                             if ctx.now() - at > 3600]
         for k in stale_vip_notify:
             ctx.vip_decline_notified.pop(k, None)
+        stale_cs = [uid for uid, s in ctx.cs_sessions.items()
+                    if s.get("expires_at", 0) < ctx.now()]
+        for uid in stale_cs:
+            ctx.cs_sessions.pop(uid, None)
         ctx.db.prune_retention(now=int(ctx.now()))
         for orphan in pathlib.Path(ctx.workdir).glob("backup-*.db"):
             try:
@@ -331,10 +338,14 @@ async def _sync_bot_commands(ctx) -> None:
         BotCommand("catalog", "Lihat katalog koleksi"),
         BotCommand("vip", "Channel Private VIP"),
         BotCommand("premium", "Paket Premium & Alltime"),
+        BotCommand("stars", "Panduan beli/isi Stars"),
+        BotCommand("donate", "Dukung bot (donasi)"),
         BotCommand("help", "Cara pakai"),
         BotCommand("ping", "Cek status bot"),
-        BotCommand("cancel", "Batal input password"),
+        BotCommand("cancel", "Batal input/sesi aktif"),
     ]
+    if ctx.cfg.openrouter_api_key:
+        user_cmds.insert(6, BotCommand("tanya", "Tanya bantuan AI"))
     admin_cmds = [
         *user_cmds,
         BotCommand("menu", "Panel admin"),

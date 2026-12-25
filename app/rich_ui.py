@@ -111,6 +111,7 @@ def build_rich_table(headers: list[str], rows: list[list], *,
 def build_rich_doc(title: str | RawHTML | None = None,
                    intro: str | RawHTML | None = None,
                    table_html: str | None = None,
+                   sections: list[tuple[str | RawHTML | None, str]] | None = None,
                    footer: str | RawHTML | None = None) -> str:
     parts = []
     if title is not None:
@@ -121,6 +122,14 @@ def build_rich_doc(title: str | RawHTML | None = None,
         parts.append(f"<p>{inner}</p>")
     if table_html:
         parts.append(table_html)
+    if sections:
+        for heading, sec_html in sections:
+            if heading is not None:
+                h_inner = (str(heading) if isinstance(heading, RawHTML)
+                           else esc(heading))
+                parts.append(f"<p><b>{h_inner}</b></p>")
+            if sec_html:
+                parts.append(sec_html)
     if footer is not None:
         inner = str(footer) if isinstance(footer, RawHTML) else esc(footer)
         parts.append(f"<p>{inner}</p>")

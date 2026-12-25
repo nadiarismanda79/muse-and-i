@@ -28,13 +28,23 @@ log = logging.getLogger("muse-and-i")
 
 def register(ctx):
     async def show_start_menu(msg, user, *, edit: bool = False) -> None:
+        row3 = (
+            [RichButton("Tanya Bantuan", callback_data="cs_start"),
+             RichButton("Donasi", callback_data="donate_menu")]
+            if ctx.cfg.openrouter_api_key
+            else [RichButton("Donasi", callback_data="donate_menu"),
+                  RichButton("Cara Pakai", callback_data="help")]
+        )
         buttons = [
             [RichButton("Lihat Katalog", callback_data="open_catalog",
                         style="primary"),
              RichButton("Channel VIP", callback_data="vip_menu")],
             [RichButton("Paket Premium", callback_data="buy_premium"),
-             RichButton("Cara Pakai", callback_data="help")],
+             RichButton("Cara Beli Stars", callback_data="stars_guide")],
+            row3,
         ]
+        if ctx.cfg.openrouter_api_key:
+            buttons.append([RichButton("Cara Pakai", callback_data="help")])
         if ctx.cfg.start_message_custom:
             fallback = ctx.cfg.start_message.replace(
                 "{first_name}", user_mention(user))
@@ -251,15 +261,17 @@ def register(ctx):
         uptime = format_duration(max(0, int(ctx.now() - STARTED)))
         uid = msg.from_user.id
         is_free = False
+        supporter_tag = " · Supporter" if ctx.db.is_supporter(uid) else ""
         if ctx.db.is_premium(uid, now=int(ctx.now())):
             until = ctx.db.premium_until(uid)
-            status_plain = f"Premium (s/d {format_expiry_date(until)})"
+            status_plain = (
+                f"Premium (s/d {format_expiry_date(until)}){supporter_tag}")
             footer = "Status akun Premium aktif."
         elif ctx.is_admin(uid):
-            status_plain = "Admin"
+            status_plain = f"Admin{supporter_tag}"
             footer = "Gunakan /menu untuk membuka panel admin."
         else:
-            status_plain = "Gratis"
+            status_plain = f"Gratis{supporter_tag}"
             footer = "Ingin akses instan tanpa join channel & sponsor? Cek /premium."
             is_free = True
         trows = [
@@ -294,11 +306,18 @@ def register(ctx):
             title="Status Layanan",
             table_html=build_rich_table(["Metrik", "Nilai"], trows),
             footer=footer)
-        buttons = (
-            [[RichButton("Upgrade Premium", callback_data="buy_premium",
-                         style="primary")]]
-            if is_free else None
-        )
+        if is_free:
+            buttons = [[
+                RichButton("Upgrade Premium", callback_data="buy_premium",
+                           style="primary"),
+                RichButton("Donasi", callback_data="donate_menu"),
+            ]]
+        elif ctx.cfg.donate_amounts:
+            buttons = [[RichButton("Dukung Bot (Donasi)",
+                                   callback_data="donate_menu",
+                                   style="primary")]]
+        else:
+            buttons = None
         await ctx.ui.send_rich(
             m, html_doc, "\n".join(lines), buttons=buttons, edit=True)
 
@@ -307,8 +326,10 @@ def register(ctx):
         ctx.touch(msg.from_user)
         if ctx.db.is_banned(msg.from_user.id):
             return
-        if ctx.db.clear_pending_passwords(msg.from_user.id):
-            await msg.reply("Sesi password dibatalkan.")
+        cleared_pw = ctx.db.clear_pending_passwords(msg.from_user.id)
+        cleared_cs = ctx.cs_sessions.pop(msg.from_user.id, None) is not None
+        if cleared_pw or cleared_cs:
+            await msg.reply("Sesi aktif dibatalkan.")
         else:
             await msg.reply("Tidak ada sesi aktif yang perlu dibatalkan.")
 

@@ -92,9 +92,13 @@ class ConfigTest(unittest.TestCase):
         cfg = self.from_env()
         self.assertEqual(cfg.force_sub_mode, "balanced")
         self.assertEqual(cfg.premium_price_stars, 100)
-        self.assertEqual(cfg.premium_plans, [(7, 35), (15, 65), (30, 100)])
+        self.assertEqual(cfg.premium_plans, [(30, 100), (0, 250)])
         self.assertEqual(
-            cfg.effective_premium_plans, [(7, 35), (15, 65), (30, 100)])
+            cfg.effective_premium_plans, [(30, 100), (0, 250)])
+        self.assertFalse(cfg.premium_includes_vip_channels)
+        self.assertEqual(cfg.vip_all_access_plans, [(30, 200), (0, 350)])
+        self.assertEqual(cfg.donate_amounts, [10, 25, 50, 100])
+        self.assertEqual(cfg.cs_max_daily_per_user, 10)
         self.assertTrue(cfg.database_path.endswith(
             os.path.join("data", "bot.db")))
         self.assertTrue(os.path.isabs(cfg.database_path))

@@ -21,6 +21,7 @@ except ImportError:  # POSIX
 
 from .storage.broadcast import BroadcastMixin
 from .storage.catalog import CatalogMixin
+from .storage.cs import CsMixin
 from .storage.delivery import DeliveryMixin
 from .storage.links import LinksMixin
 from .storage.payments import PaymentsMixin
@@ -36,7 +37,7 @@ __all__ = ["DB", "SCHEMA_VERSION", "PARTIAL_DELIVERY_TTL_SECONDS",
 
 
 class DB(SchemaMixin, UsersMixin, LinksMixin, DeliveryMixin, PaymentsMixin,
-         CatalogMixin, BroadcastMixin, VipMixin):
+         CatalogMixin, BroadcastMixin, VipMixin, CsMixin):
     def __init__(self, path: str, force_sub_lock_days: int = 30):
         self.path = path
         self._lock = threading.RLock()

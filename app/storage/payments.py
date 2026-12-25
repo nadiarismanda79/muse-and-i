@@ -300,8 +300,44 @@ class PaymentsMixin:
         return self._one(
             "SELECT * FROM purchases WHERE user_id=? AND link_id IS NULL "
             "AND vip_channel_id IS NULL "
+            "AND (payload IS NULL OR payload LIKE 'premium:%') "
             "AND status IN ('received','pending') ORDER BY id DESC LIMIT 1",
             (user_id,))
+
+    def fulfill_donation(self, charge_id, user_id) -> bool:
+        """Tandai donasi terpenuhi secara atomik & idempoten.
+        Return True bila baru dipenuhi pertama kali."""
+        with self._lock:
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                row = self.conn.execute(
+                    "SELECT * FROM purchases WHERE charge_id=?",
+                    (charge_id,)).fetchone()
+                if row is None:
+                    raise ValueError(f"charge tidak tercatat: {charge_id}")
+                if row["user_id"] != user_id:
+                    raise ValueError("pembayaran milik user lain")
+                if row["status"] in ("refunded", "rejected"):
+                    raise ValueError(
+                        f"pembayaran berstatus {row['status']}, "
+                        "tidak bisa dipenuhi")
+                if row["status"] == "fulfilled":
+                    self.conn.commit()
+                    return False
+                self.conn.execute(
+                    "UPDATE purchases SET status='fulfilled', fulfilled=1 "
+                    "WHERE charge_id=?", (charge_id,))
+                self.conn.commit()
+                return True
+            except Exception:
+                self.conn.rollback()
+                raise
+
+    def is_supporter(self, user_id) -> bool:
+        return self._one(
+            "SELECT 1 FROM purchases WHERE user_id=? "
+            "AND status='fulfilled' AND payload LIKE 'donate:%' LIMIT 1",
+            (int(user_id),)) is not None
 
     def pending_vip_purchase(self, user_id, channel_id: int):
         return self._one(
@@ -394,6 +430,12 @@ class PaymentsMixin:
                            "WHERE status='fulfilled'"),
             "stars": q("SELECT COALESCE(SUM(stars),0) FROM purchases "
                        "WHERE status='fulfilled'"),
+            "donations_count": q(
+                "SELECT COUNT(*) FROM purchases "
+                "WHERE status='fulfilled' AND payload LIKE 'donate:%'"),
+            "donations_stars": q(
+                "SELECT COALESCE(SUM(stars),0) FROM purchases "
+                "WHERE status='fulfilled' AND payload LIKE 'donate:%'"),
             "premium_users": q(
                 "SELECT COUNT(*) FROM users WHERE premium_until>?", (now,)),
         }

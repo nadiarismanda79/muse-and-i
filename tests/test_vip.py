@@ -37,12 +37,12 @@ class VipUnitTest(unittest.TestCase):
             ver = db2._one(
                 "SELECT value FROM meta WHERE key='schema_version'")[0]
             self.assertEqual(int(ver), SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 6)
+            self.assertEqual(SCHEMA_VERSION, 7)
             tables = {
                 r[0] for r in db2._query(
                     "SELECT name FROM sqlite_master WHERE type='table'")
             }
-            for tbl in ("vip_channels", "vip_access", "vip_members"):
+            for tbl in ("vip_channels", "vip_access", "vip_members", "cs_usage"):
                 self.assertIn(tbl, tables)
             user_cols = {
                 r[1] for r in db2._query("PRAGMA table_info(users)")
@@ -84,21 +84,20 @@ class VipUnitTest(unittest.TestCase):
         }
         with mock.patch.dict(os.environ, base, clear=True):
             cfg = Config.from_env()
-        self.assertTrue(cfg.premium_includes_vip_channels)
-        self.assertEqual(
-            cfg.vip_all_access_plans, [(7, 50), (15, 90), (30, 140), (0, 350)])
+        self.assertFalse(cfg.premium_includes_vip_channels)
+        self.assertEqual(cfg.vip_all_access_plans, [(30, 200), (0, 350)])
         self.assertEqual(cfg.vip_expiry_reminder_hours, 24)
         with mock.patch.dict(
                 os.environ,
                 {**base, "VIP_ALL_ACCESS_PLANS": "",
                  "PREMIUM_PLANS": "30:100,alltime:500",
-                 "PREMIUM_INCLUDES_VIP_CHANNELS": "false",
+                 "PREMIUM_INCLUDES_VIP_CHANNELS": "true",
                  "VIP_EXPIRY_REMINDER_HOURS": "12"},
                 clear=True):
             cfg2 = Config.from_env()
         self.assertEqual(cfg2.vip_all_access_plans, [])
         self.assertEqual(cfg2.premium_plans, [(30, 100), (0, 500)])
-        self.assertFalse(cfg2.premium_includes_vip_channels)
+        self.assertTrue(cfg2.premium_includes_vip_channels)
         self.assertEqual(cfg2.vip_expiry_reminder_hours, 12)
 
 
@@ -181,6 +180,7 @@ class VipHandlerTest(unittest.IsolatedAsyncioTestCase):
         clock = [1_700_000_000.0]
         app, db, _ = make_app(
             clock=lambda: clock[0],
+            premium_includes_vip_channels=True,
             vip_all_access_plans=[(7, 50), (30, 140), (0, 350)])
         await self._add_channel(app, -1009101, name="VIP Satu")
         await self._add_channel(app, -1009102, name="VIP Dua")
@@ -240,6 +240,7 @@ class VipHandlerTest(unittest.IsolatedAsyncioTestCase):
         clock = [1_700_000_000.0]
         app, db, _ = make_app(
             clock=lambda: clock[0],
+            premium_includes_vip_channels=True,
             premium_plans=[(30, 100), (0, 500)],
             vip_all_access_plans=[(30, 140), (0, 350)])
         await self._add_channel(app, -1009201, name="VIP A")

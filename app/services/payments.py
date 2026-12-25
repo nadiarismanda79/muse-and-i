@@ -116,7 +116,8 @@ async def send_link_checkout(ctx, msg, link) -> None:
             f"Bayar Sekarang — {price} Stars",
             callback_data=f"buy_link:{link['id']}",
             style="success")],
-        [RichButton("Lihat Paket Premium", callback_data="buy_premium")],
+        [RichButton("Lihat Paket Premium", callback_data="buy_premium"),
+         RichButton("Cara Beli Stars", callback_data="stars_guide")],
     ]
     await ctx.ui.send_rich(msg, html_doc, fallback, buttons=buttons)
 
@@ -193,6 +194,20 @@ async def send_vip_channel_invoice(ctx, chat_id: int, ch, days: int,
         currency="XTR",
         prices=[LabeledPrice(f"{name[:18]} {short}"[:32], price)],
         payload=f"vip_ch:{ch['channel_id']}:{price}:{days}")
+
+
+async def send_donate_invoice(ctx, chat_id: int, stars: int) -> None:
+    stars = int(stars)
+    await ctx.app.send_invoice(
+        chat_id,
+        title=f"Dukungan {stars} Stars"[:32],
+        description=(
+            "Dukungan sukarela untuk operasional server bot "
+            "(bukan pembelian paket atau konten)."
+        )[:255],
+        currency="XTR",
+        prices=[LabeledPrice(f"Donasi {stars} Stars", stars)],
+        payload=f"donate:{stars}")
 
 
 def plan_button_label(days: int, price: int, idx: int, total: int) -> str:
@@ -276,7 +291,8 @@ async def show_premium_plans(ctx, msg, user_id: int, *,
     if has_vip:
         buttons.append([RichButton(
             "Channel VIP", callback_data="vip_menu")])
-    buttons.append([RichButton("Menu Utama", callback_data="menu_home")])
+    buttons.append([RichButton("Cara Beli Stars", callback_data="stars_guide"),
+                    RichButton("Menu Utama", callback_data="menu_home")])
     await ctx.ui.send_rich(
         msg, html_doc, fallback, buttons=buttons, edit=edit)
 
@@ -285,10 +301,13 @@ def parse_payload(ctx, payload: str):
     """-> ('premium', price, days|None)
          | ('vip_all', price, days)
          | ('vip_ch', channel_id, price, days)
+         | ('donate', stars)
          | ('link', link_id, price)
          | None.
     Payload premium lama tanpa days tetap diterima."""
     parts = (payload or "").split(":")
+    if parts[0] == "donate" and len(parts) == 2 and parts[1].isdigit():
+        return ("donate", int(parts[1]))
     if parts[0] == "premium" and len(parts) in (2, 3) \
             and parts[1].isdigit() \
             and (len(parts) == 2 or (parts[2].isdigit()
@@ -333,6 +352,14 @@ async def pre_checkout(ctx, _, query):
             why = "Tagihan tidak dikenali. Silakan buat tagihan baru."
         elif currency not in (None, "XTR"):
             why = "Mata uang tidak didukung."
+        elif parsed[0] == "donate":
+            stars = parsed[1]
+            if stars not in ctx.cfg.donate_amounts or (
+                    total is not None and int(total) != stars):
+                why = ("Nominal donasi tidak tersedia. Ketik /donate untuk "
+                       "melihat pilihan terbaru.")
+            else:
+                ok = True
         elif parsed[0] == "premium":
             plans = ctx.cfg.effective_premium_plans
             if parsed[2] is None:
@@ -420,7 +447,10 @@ def verify_purchase(ctx, purchase, user_id: int):
         return "payload tidak dikenal"
     if ctx.db.is_banned(user_id):
         return "pembeli diban"
-    if parsed[0] == "premium":
+    if parsed[0] == "donate":
+        if int(purchase["stars"]) != parsed[1]:
+            return "jumlah donasi tidak cocok dengan tagihan"
+    elif parsed[0] == "premium":
         if int(purchase["stars"]) != parsed[1]:
             return "jumlah premium tidak cocok dengan tagihan"
     elif parsed[0] == "vip_all":
@@ -481,6 +511,35 @@ async def fulfill_purchase_row(ctx, msg, purchase) -> None:
         purchase = ctx.db.get_purchase(purchase["charge_id"])
     parsed = parse_payload(ctx, purchase["payload"] or "")
     buyer = f"@{md_escape(user.username)}" if user.username else f"`{user.id}`"
+
+    if parsed[0] == "donate":
+        created = ctx.db.fulfill_donation(purchase["charge_id"], user.id)
+        fallback = (
+            f"**Terima Kasih atas Dukunganmu**\n"
+            f"{CARD_SEP}\n"
+            f"Nominal : `{purchase['stars']} Stars`\n"
+            "Status  : Tercatat · Supporter\n"
+            f"{CARD_SEP}\n"
+            "Dukunganmu membantu biaya server agar bot tetap aktif.")
+        html_doc = build_rich_doc(
+            title="Terima Kasih atas Dukunganmu",
+            table_html=build_rich_table(
+                ["Detail", "Keterangan"],
+                [
+                    ["Nominal", f"{purchase['stars']} Stars"],
+                    ["Status", "Tercatat · Supporter"],
+                ]),
+            footer="Dukunganmu membantu biaya server agar bot tetap aktif.")
+        await ctx.ui.send_rich(
+            msg, html_doc, fallback,
+            buttons=[[RichButton("Menu Utama", callback_data="menu_home",
+                                 style="primary")]])
+        if created:
+            await ctx.alarm_owner(
+                f"Donasi Baru\n{CARD_SEP}\n"
+                f"Pengirim : {buyer}\n"
+                f"Nominal  : `{purchase['stars']} Stars`")
+        return
 
     if parsed[0] == "premium":
         fallback_days = (parsed[2] if parsed[2] is not None

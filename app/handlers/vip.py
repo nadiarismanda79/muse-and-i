@@ -135,7 +135,8 @@ def register(ctx):
         buttons.append([RichButton(
             "All-in-One Premium", callback_data="buy_premium",
             style=prem_style)])
-        buttons.append([RichButton("Menu Utama", callback_data="menu_home")])
+        buttons.append([RichButton("Cara Beli Stars", callback_data="stars_guide"),
+                        RichButton("Menu Utama", callback_data="menu_home")])
         html_doc = build_rich_doc(
             title="Channel Private VIP",
             intro="Akses eksklusif channel private dengan persetujuan otomatis.",
@@ -189,8 +190,9 @@ def register(ctx):
         if ctx.cfg.vip_all_access_plans:
             buttons.append([RichButton(
                 "All-Access Semua Channel", callback_data="vip_all")])
-        buttons.append([RichButton(
-            "Kembali ke Channel VIP", callback_data="vip_menu")])
+        buttons.append([RichButton("Cara Beli Stars", callback_data="stars_guide"),
+                        RichButton("Kembali ke Channel VIP",
+                                   callback_data="vip_menu")])
         html_doc = build_rich_doc(
             title=ch["name"],
             intro=intro,
@@ -248,8 +250,9 @@ def register(ctx):
                     plan_button_label(days, price, idx, len(plans)),
                     callback_data=f"buy_vip_all:{days}",
                     style="success" if idx == rec_idx else None)])
-        buttons.append([RichButton(
-            "Kembali ke Channel VIP", callback_data="vip_menu")])
+        buttons.append([RichButton("Cara Beli Stars", callback_data="stars_guide"),
+                        RichButton("Kembali ke Channel VIP",
+                                   callback_data="vip_menu")])
         html_doc = build_rich_doc(
             title="All-Access Channel VIP",
             intro=intro,

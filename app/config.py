@@ -26,6 +26,8 @@ KNOWN_ENV_VARS = {
     "PREMIUM_PRICE_STARS", "PREMIUM_DAYS", "PREMIUM_PLANS",
     "PREMIUM_INCLUDES_PAID_LINKS", "PREMIUM_INCLUDES_VIP_CHANNELS",
     "VIP_ALL_ACCESS_PLANS", "VIP_EXPIRY_REMINDER_HOURS",
+    "DONATE_AMOUNTS", "OPENROUTER_API_KEY", "OPENROUTER_MODEL",
+    "CS_MAX_DAILY_PER_USER", "CS_MAX_INPUT_CHARS", "CS_MAX_OUTPUT_TOKENS",
     "DATABASE_PATH", "EVENTS_RETENTION_DAYS", "START_MESSAGE",
     "FORCE_SUB_MESSAGE",
 }
@@ -39,7 +41,7 @@ KNOWN_ENV_VARS = {
 KNOWN_ENV_PREFIXES = (
     "FORCE_SUB_", "ADS_", "PREMIUM_", "VIP_", "VIDEO_", "AUTO_DELETE_",
     "DEFAULT_LINK_", "EXPIRY_", "EVENTS_", "NOTIFY_", "QR_",
-    "PROTECT_",
+    "PROTECT_", "DONATE_", "OPENROUTER_", "CS_",
 )
 _BOT_TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
 _API_HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -130,12 +132,38 @@ def _invite_links(name: str, raw: str) -> dict[int, str]:
 
 
 def _premium_plans(name: str, raw: str) -> list[tuple[int, int]]:
-    """Format: 7:35,15:65,30:100,alltime:350 -> [(7,35),(15,65),(30,100),(0,350)]."""
+    """Format: 30:100,alltime:250 -> [(30,100),(0,250)]."""
     from .parsing import parse_plans_spec
     try:
         return parse_plans_spec(raw, allow_alltime=True)
     except ValueError as e:
         _fail(name, str(e))
+
+
+def _donate_amounts(name: str, raw: str) -> list[int]:
+    """Format: 10,25,50,100 -> [10, 25, 50, 100]. Kosong menonaktifkan donasi."""
+    if not (raw or "").strip():
+        return []
+    seen: set[int] = set()
+    amounts: list[int] = []
+    for part in raw.replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            value = int(part)
+        except ValueError:
+            _fail(name, f"nominal harus angka, bukan {part!r}")
+        if not 1 <= value <= 1_000_000:
+            _fail(name, f"nominal harus antara 1 dan 1000000, bukan {value}")
+        if value in seen:
+            _fail(name, f"nominal {value} ditulis dua kali")
+        seen.add(value)
+        amounts.append(value)
+    if len(amounts) > 10:
+        _fail(name, "maksimal 10 pilihan nominal donasi")
+    amounts.sort()
+    return amounts
 
 
 @dataclass
@@ -198,9 +226,16 @@ class Config:
     premium_days: int = 30
     premium_plans: list[tuple[int, int]] = field(default_factory=list)
     premium_includes_paid_links: bool = True
-    premium_includes_vip_channels: bool = True
+    premium_includes_vip_channels: bool = False
     vip_all_access_plans: list[tuple[int, int]] = field(default_factory=list)
     vip_expiry_reminder_hours: float = 24
+    donate_amounts: list[int] = field(
+        default_factory=lambda: [10, 25, 50, 100])
+    openrouter_api_key: str = ""
+    openrouter_model: str = "deepseek/deepseek-chat-v3-0324"
+    cs_max_daily_per_user: int = 10
+    cs_max_input_chars: int = 300
+    cs_max_output_tokens: int = 250
     start_message_custom: bool = False
 
     @property
@@ -391,7 +426,7 @@ class Config:
             premium_plans = (_premium_plans("PREMIUM_PLANS", raw_plans)
                              if raw_plans.strip() else [])
         elif (premium_days, premium_price_stars) == (30, 100):
-            premium_plans = [(7, 35), (15, 65), (30, 100)]
+            premium_plans = [(30, 100), (0, 250)]
         else:
             premium_plans = []
 
@@ -401,7 +436,24 @@ class Config:
                 _premium_plans("VIP_ALL_ACCESS_PLANS", raw_vip_plans)
                 if raw_vip_plans.strip() else [])
         else:
-            vip_all_access_plans = [(7, 50), (15, 90), (30, 140), (0, 350)]
+            vip_all_access_plans = [(30, 200), (0, 350)]
+
+        raw_donate = os.getenv("DONATE_AMOUNTS")
+        if raw_donate is not None:
+            donate_amounts = _donate_amounts("DONATE_AMOUNTS", raw_donate)
+        else:
+            donate_amounts = [10, 25, 50, 100]
+
+        openrouter_api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        if openrouter_api_key.upper().startswith("REPLACE"):
+            _fail("OPENROUTER_API_KEY",
+                  "masih berisi nilai contoh REPLACE_*; isi key asli atau "
+                  "kosongkan untuk menonaktifkan CS AI")
+        openrouter_model = os.getenv(
+            "OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324").strip()
+        if openrouter_api_key and not openrouter_model:
+            _fail("OPENROUTER_MODEL",
+                  "tidak boleh kosong bila OPENROUTER_API_KEY terisi")
 
         return cls(
             api_id=_int("API_ID", "0", 1, 2**63 - 1),
@@ -450,9 +502,15 @@ class Config:
                 os.getenv("PREMIUM_INCLUDES_PAID_LINKS"), True),
             premium_includes_vip_channels=_bool(
                 "PREMIUM_INCLUDES_VIP_CHANNELS",
-                os.getenv("PREMIUM_INCLUDES_VIP_CHANNELS"), True),
+                os.getenv("PREMIUM_INCLUDES_VIP_CHANNELS"), False),
             vip_all_access_plans=vip_all_access_plans,
             vip_expiry_reminder_hours=_float(
                 "VIP_EXPIRY_REMINDER_HOURS", "24", 0, 720),
+            donate_amounts=donate_amounts,
+            openrouter_api_key=openrouter_api_key,
+            openrouter_model=openrouter_model,
+            cs_max_daily_per_user=_int("CS_MAX_DAILY_PER_USER", "10", 1, 200),
+            cs_max_input_chars=_int("CS_MAX_INPUT_CHARS", "300", 50, 1000),
+            cs_max_output_tokens=_int("CS_MAX_OUTPUT_TOKENS", "250", 50, 1000),
             start_message_custom=start_message_custom,
         )

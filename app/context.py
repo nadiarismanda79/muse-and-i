@@ -35,6 +35,8 @@ class BotContext:
             # Token dikonsumsi sinkron SEBELUM PBKDF2: burst paralel tidak
             # bisa melewati cek jumlah tebakan lalu membakar CPU.
             "password": RateLimiter(capacity=5, refill_per_second=1 / 120),
+            # Burst limiter bantuan AI CS: maks. 3 pertanyaan per menit.
+            "cs": RateLimiter(capacity=3, refill_per_second=1 / 20),
         }
         # Pending per (user, link): panel link pertama tidak bisa mengirim
         # link kedua, dan sebaliknya.
@@ -47,6 +49,9 @@ class BotContext:
         self.pending_checkout: dict[tuple[int, int], tuple[str, float]] = {}
         # Throttle notifikasi DM untuk join request VIP yang ditolak (10 menit).
         self.vip_decline_notified: dict[tuple[int, int], float] = {}
+        # Sesi chat bantuan AI CS (/tanya): user_id -> {expires_at, history}.
+        self.cs_sessions: dict[int, dict] = {}
+        self.cs_http_post = None
         # Lock per (link, user): klik konkuren tidak boleh mengirim dobel
         # dengan satu potongan kuota (reservasi kedua berstatus resume).
         self.delivery_locks: dict[tuple[int, int], asyncio.Lock] = {}

@@ -19,6 +19,7 @@ from .db import DB
 from .handlers import admin as admin_handlers
 from .handlers import catalog as catalog_handlers
 from .handlers import links as links_handlers
+from .handlers import support as support_handlers
 from .handlers import user as user_handlers
 from .handlers import vip as vip_handlers
 from .parsing import (ADMIN_COMMANDS, ADMIN_HELP_TEXT, ALL_COMMANDS,
@@ -69,6 +70,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     ctx = BotContext(app, cfg, db, now, workdir,
                      filters.user(list(cfg.admin_ids)), ui=ui)
     app._ui = ui
+    app._ctx = ctx
     # Referensi silang lewat ctx: delivery tidak mengimpor payments
     # (payments mengimpor open_link dari delivery).
     ctx.send_link_checkout = partial(payments.send_link_checkout, ctx)
@@ -87,6 +89,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     vip_handlers.register(ctx)
     admin_handlers.register(ctx)
     user_handlers.register(ctx)
+    support_handlers.register(ctx)
     broadcast_worker_module.register(ctx)
     links_handlers.register(ctx)
     app._cleanup_loop = partial(maintenance.cleanup_loop, ctx)

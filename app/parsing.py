@@ -49,8 +49,8 @@ ADMIN_COMMANDS = [
 ]
 
 
-ALL_COMMANDS = ["start", "help", "ping", "premium", "vip", "catalog",
-                "katalog", "cancel", *ADMIN_COMMANDS]
+ALL_COMMANDS = ["start", "help", "ping", "premium", "vip", "stars", "donate",
+                "tanya", "catalog", "katalog", "cancel", *ADMIN_COMMANDS]
 
 
 def parse_plans_spec(raw: str, allow_alltime: bool = True
@@ -459,7 +459,13 @@ def format_stats(stats: dict, sales: dict | None, uptime_seconds: int,
             f"Total unduh    : `{stats['downloads']}x`\n"
             f"{CARD_SEP}\n"
             f"Uptime: {uptime}")
-    sales = sales or {"purchases": 0, "stars": 0, "premium_users": 0}
+    sales = sales or {"purchases": 0, "stars": 0, "premium_users": 0,
+                      "donations_count": 0, "donations_stars": 0}
+    donate_line = (
+        f"Donasi         : `{sales.get('donations_count', 0)}x` · "
+        f"`{sales.get('donations_stars', 0)} Stars`\n"
+        if sales.get("donations_count", 0) > 0 else ""
+    )
     return (
         f"**Statistik Bot**\n{CARD_SEP}\n"
         f"**Pengguna**\n"
@@ -474,6 +480,7 @@ def format_stats(stats: dict, sales: dict | None, uptime_seconds: int,
         f"**Penjualan Stars**\n"
         f"Terpenuhi      : `{sales['purchases']}x` transaksi · "
         f"`{sales['stars']} Stars`\n"
+        f"{donate_line}"
         f"{CARD_SEP}\n"
         f"Uptime: {uptime}")
 
@@ -491,7 +498,8 @@ def build_stats_rich(stats: dict, sales: dict | None, uptime_seconds: int,
         return build_rich_doc(
             title="Statistik Link Milikmu",
             table_html=build_rich_table(["Metrik", "Jumlah"], trows))
-    sales = sales or {"purchases": 0, "stars": 0, "premium_users": 0}
+    sales = sales or {"purchases": 0, "stars": 0, "premium_users": 0,
+                      "donations_count": 0, "donations_stars": 0}
     trows = [
         ["Pengguna",
          f"{stats['users']} (diban {stats['banned']} · blokir {stats['blocked']})"],
@@ -501,8 +509,12 @@ def build_stats_rich(stats: dict, sales: dict | None, uptime_seconds: int,
         ["File tersimpan", f"{stats['files']} file"],
         ["Total unduh", f"{stats['downloads']}x"],
         ["Transaksi Stars", f"{sales['purchases']}x · {sales['stars']} Stars"],
-        ["Uptime", uptime],
     ]
+    if sales.get("donations_count", 0) > 0:
+        trows.append([
+            "Donasi",
+            f"{sales['donations_count']}x · {sales['donations_stars']} Stars"])
+    trows.append(["Uptime", uptime])
     return build_rich_doc(
         title="Statistik Bot",
         table_html=build_rich_table(["Metrik", "Jumlah"], trows))
@@ -513,9 +525,12 @@ def build_user_help_rich(bot_username: str, paid_perk: str) -> str:
         [RawHTML("<code>/catalog</code>"), "Jelajahi koleksi per kategori & terlaris"],
         [RawHTML("<code>/vip</code>"), "Daftar & akses channel private VIP"],
         [RawHTML("<code>/premium</code>"), f"Akses tanpa batas{paid_perk}"],
+        [RawHTML("<code>/stars</code>"), "Panduan isi Telegram Stars & berlangganan"],
+        [RawHTML("<code>/donate</code>"), "Dukung operasional server bot"],
+        [RawHTML("<code>/tanya</code>"), "Tanya bantuan AI seputar bot & langganan"],
         [RawHTML(f"<code>@{esc(bot_username)} kata</code>"), "Cari cepat dari chat mana pun"],
         [RawHTML("<code>/ping</code>"), "Cek status dan latensi bot"],
-        [RawHTML("<code>/cancel</code>"), "Batalkan input password aktif"],
+        [RawHTML("<code>/cancel</code>"), "Batalkan input password atau sesi bantuan"],
     ]
     return build_rich_doc(
         title="Panduan Singkat",
@@ -564,9 +579,12 @@ USER_HELP_TEXT = f"""**Panduan Singkat**
 Buka Konten : Klik link yang dibagikan, ikuti verifikasi, file langsung dikirim.
 Katalog     : Ketik /catalog untuk melihat koleksi & daftar terlaris.
 Channel VIP : Ketik /vip untuk melihat & mengakses channel private VIP.
+Premium     : Ketik /premium (30 hari atau Alltime via Stars){{paid_perk}}.
+Isi Stars   : Ketik /stars untuk panduan beli/isi saldo Telegram Stars.
+Donasi      : Ketik /donate untuk mendukung operasional server bot.
+Bantuan AI  : Ketik /tanya untuk tanya seputar bot & cara berlangganan.
 Cari Cepat  : Ketik `@bot kata_kunci` di chat mana pun.
-Premium     : Ketik /premium (bebas pilih durasi atau Alltime via Stars){{paid_perk}}.
-Lainnya     : /ping (cek status) · /cancel (batal input password).
+Lainnya     : /ping (cek status) · /cancel (batal input password/bantuan).
 {CARD_SEP}
 Gunakan tombol di bawah untuk akses cepat."""
 

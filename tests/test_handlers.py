@@ -509,7 +509,7 @@ if HAS_PYROGRAM:
             cbs = [b.callback_data for row in kb for b in row]
             self.assertEqual(
                 cbs, ["buy_premium:7", "buy_premium:15", "buy_premium:30",
-                      "menu_home"])
+                      "stars_guide", "menu_home"])
 
             # Klik paket 7 hari -> invoice premium:35:7.
             await app._handlers["buy_premium_button"](
