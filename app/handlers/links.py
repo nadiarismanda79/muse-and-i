@@ -12,7 +12,9 @@ import logging
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..parsing import ALL_COMMANDS, is_video, md_escape, media_info, parse_options, split_command_args
+from ..parsing import (ALL_COMMANDS, format_recent_links, is_video,
+                       md_escape, media_info, parse_options,
+                       split_command_args)
 from ..tokens import format_duration, hash_password, hash_token, new_token, parse_duration
 
 log = logging.getLogger("muse-and-i")
@@ -56,35 +58,36 @@ def register(ctx):
             price_stars=opts.get("price"), category=opts.get("category"),
             tags=opts.get("tags"), public=bool(opts.get("public")))
         url = f"https://t.me/{username}?start={alias or token}"
-        lines = [f"🔗 {url} (link #{link_id})",
-                 f"📦 {len(items)} file • ⏳ {format_duration(ttl)}"]
-        if opts["max"]:
-            lines.append(
-                f"⬇️ Maksimal {opts['max']}x unduh"
-                + (" per pembeli" if opts.get("price") else ""))
-        if opts["password"]:
-            lines.append("🔐 Dilindungi password")
-        if alias:
-            lines.append(f"🏷️ Alias: `{alias}`")
+        lines = [
+            f"✅ **Link #{link_id} Siap Dibagikan**",
+            "━━━━━━━━━━━━━━━━━━━━",
+            f"🔗 {url}",
+            "",
+            f"▸ {len(items)} file · ⏳ {format_duration(ttl)}",
+        ]
         if opts.get("price"):
-            lines.append(f"⭐ Harga: {opts['price']} Stars (dibayar pembeli "
-                         "di bot; kuota unduh berlaku per pembeli)")
+            price_line = f"▸ ⭐ {opts['price']} Stars"
+            if opts["max"]:
+                price_line += f" · ⬇️ maks {opts['max']}x / pembeli"
+            lines.append(price_line)
+        elif opts["max"]:
+            lines.append(f"▸ ⬇️ Maks {opts['max']}x unduh")
+        if opts["password"]:
+            lines.append("▸ 🔐 Berpassword")
+        if alias:
+            lines.append(f"▸ 🏷️ Alias: `{alias}`")
         if opts.get("public"):
-            lines.append(
-                "🗂️ Katalog: TAMPIL"
-                + (f" di kategori {md_escape(opts['category'])}"
-                   if opts.get("category") else " di kategori Umum")
-                + (f" • #{md_escape(opts['tags']).replace(',', ' #')}"
-                   if opts.get("tags") else ""))
+            cat = (md_escape(opts["category"])
+                   if opts.get("category") else "Umum")
+            tags = (f" (#{md_escape(opts['tags']).replace(',', ' #')})"
+                    if opts.get("tags") else "")
+            lines.append(f"▸ 🌐 Katalog: {cat}{tags}")
         elif opts.get("category") or opts.get("tags"):
-            lines.append(
-                "🗂️ Metadata: "
-                + (md_escape(opts["category"]) if opts.get("category")
-                   else "tanpa kategori")
-                + (f" • #{md_escape(opts['tags']).replace(',', ' #')}"
-                   if opts.get("tags") else "")
-                + " — TIDAK tampil di katalog (tambah --public untuk "
-                  "menampilkan)")
+            cat = (md_escape(opts["category"])
+                   if opts.get("category") else "tanpa kategori")
+            tags = (f" (#{md_escape(opts['tags']).replace(',', ' #')})"
+                    if opts.get("tags") else "")
+            lines.append(f"▸ 🗂️ Metadata: {cat}{tags} (tidak di katalog)")
         return "\n".join(lines), url, link_id
 
     async def reply_link(msg, items, opts, video: bool = False) -> int:
@@ -302,20 +305,9 @@ def register(ctx):
         if not rows:
             await msg.reply("Belum ada link.")
             return
-        lines = ["🔗 **10 link terakhir**"
-                 + ("" if msg.from_user.id == ctx.cfg.owner_id
-                    else " (milikmu)")]
-        for r in rows:
-            state = "dicabut" if r["revoked"] else (
-                "kedaluwarsa" if r["expires_at"] and r["expires_at"] < ctx.now()
-                else "aktif")
-            lines.append(
-                f"#{r['id']} • {r['items']} file • ⬇️ {r['downloads']}x "
-                f"({r['unique_users']} user) • {state}"
-                + (f" • alias `{md_escape(r['alias'])}`" if r["alias"] else "")
-                + (f" • {md_escape(r['label'])}" if r["label"] else "")
-                + (" • 🌐 katalog" if r["public"] else ""))
-        await msg.reply("\n".join(lines))
+        await msg.reply(format_recent_links(
+            rows, int(ctx.now()),
+            own_only=msg.from_user.id != ctx.cfg.owner_id))
 
     @ctx.on_message(filters.command("revoke") & filters.private & ctx.admin_filter,
                 mutating=True)
@@ -412,23 +404,28 @@ def register(ctx):
         if len(msg.command) < 2:
             await msg.reply("Pakai: `/search kata_kunci`")
             return
+        kw = " ".join(msg.command[1:])
         rows = ctx.db.search(
-            " ".join(msg.command[1:]),
+            kw,
             created_by=None if msg.from_user.id == ctx.cfg.owner_id
             else msg.from_user.id)
         if not rows:
             await msg.reply("Tidak ditemukan.")
             return
-        lines = []
+        blocks = [f"🔎 **Hasil Pencarian:** `{md_escape(kw)}`\n"
+                  "━━━━━━━━━━━━━━━━━━━━"]
         for r in rows:
-            state = "dicabut" if r["revoked"] else (
-                "kedaluwarsa" if r["expires_at"] and r["expires_at"] < ctx.now()
-                else "aktif")
+            if r["revoked"]:
+                dot = "🔴"
+            elif r["expires_at"] and r["expires_at"] < ctx.now():
+                dot = "⌛"
+            else:
+                dot = "🟢"
             name = r["alias"] or r["label"] or r["caption"] or "-"
-            lines.append(
-                f"#{r['id']} • ⬇️ {r['downloads']}x • {state} • "
-                f"{md_escape(str(name)[:80])}")
-        await msg.reply("\n".join(lines))
+            blocks.append(
+                f"{dot} **#{r['id']}** · {md_escape(str(name)[:80])}\n"
+                f"   ▸ ⬇️ {r['downloads']}x")
+        await msg.reply("\n\n".join(blocks))
 
     @ctx.on_message(filters.private & ctx.admin_filter
                 & ~filters.command(ALL_COMMANDS), mutating=True)

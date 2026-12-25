@@ -346,9 +346,13 @@ if HAS_PYROGRAM:
             msg = FakeMessage(user)
             await app._open_link(msg, db.get_link_by_id(lid), user)
             self.assertEqual(len(msg.replies), 1)
-            self.assertIn("User", msg.replies[0][0])
+            self.assertIn("tg://user?id=3", msg.replies[0][0])
             self.assertNotIn("{first_name}", msg.replies[0][0])
             prompt_kb = msg.replies[0][1]["reply_markup"].inline_keyboard
+            # Grid 2 kolom untuk 2 channel dengan label simpel.
+            self.assertEqual(
+                [b.text for b in prompt_kb[0]],
+                ["📣 Channel 1", "📣 Channel 2"])
             callbacks = [b.callback_data for row in prompt_kb for b in row
                          if b.callback_data]
             self.assertIn(f"fsub_retry:{lid}", callbacks)
@@ -518,6 +522,50 @@ if HAS_PYROGRAM:
             m_admin = FakeMessage(FakeUser(1), command=["catalog"])
             await app._handlers["catalog_cmd"](app, m_admin)
             self.assertIn("/genlink", m_admin.replies[0][0])
+
+        async def test_invoice_description_not_truncated_and_has_premium(self):
+            app, db, _ = make_app(
+                force_sub_fixed=[-10010, -10011],
+                premium_plans=[(7, 35), (15, 65), (30, 100)])
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u1", "f1")],
+                label="Paket VIP Super Panjang Sekali 2026",
+                price_stars=25, max_downloads=5,
+                password_hash=hash_password("rahasia"),
+                expires_at=int(time.time()) + 7 * 86400)
+            user = FakeUser(3)
+            await app._open_link(
+                FakeMessage(user), db.get_link_by_id(lid), user)
+            desc = app.invoices[-1][1]["description"]
+            self.assertLessEqual(len(desc), 255)
+            self.assertIn("/premium", desc)
+            self.assertIn("join channel", desc)
+            self.assertIn("berpassword", desc)
+            self.assertIn("5x", desc)
+
+        async def test_admin_links_and_stats_cards_consistent(self):
+            app, db, _ = make_app()
+            db.create_link(
+                hash_token(new_token()), 1, [(10, "u1", "f1")],
+                label="Paket VIP 01", alias="vip-01",
+                price_stars=25, public=True)
+            # /links dan menu:links memakai format kartu identik.
+            m_links = FakeMessage(FakeUser(1), command=["links"])
+            await app._handlers["links"](app, m_links)
+            q_links = FakeQuery(FakeUser(1), "menu:links")
+            await app._handlers["menu_button"](app, q_links)
+            txt_links = m_links.replies[0][0]
+            self.assertEqual(txt_links, q_links.message.replies[0][0])
+            self.assertIn("🟢", txt_links)
+            self.assertIn("vip-01", txt_links)
+            self.assertIn("⭐ 25", txt_links)
+            # /stats owner vs non-owner.
+            m_owner = FakeMessage(FakeUser(1), command=["stats"])
+            await app._handlers["stats"](app, m_owner)
+            self.assertIn("Penjualan Stars", m_owner.replies[0][0])
+            m_adm = FakeMessage(FakeUser(2), command=["stats"])
+            await app._handlers["stats"](app, m_adm)
+            self.assertNotIn("Stars", m_adm.replies[0][0])
 
 
 

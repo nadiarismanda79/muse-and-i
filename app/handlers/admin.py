@@ -17,7 +17,8 @@ import time
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..parsing import STARTED, md_escape, split_command_args
+from ..parsing import (STARTED, format_recent_links, format_stats,
+                       md_escape, split_command_args)
 from ..services.forcesub import required_now
 
 log = logging.getLogger("muse-and-i")
@@ -90,21 +91,35 @@ def register(ctx):
     # -- menu admin ---------------------------------------------------------------
     def menu_markup():
         return InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔗 Link terakhir",
+            [InlineKeyboardButton("🔗 Link Terakhir",
                                   callback_data="menu:links"),
              InlineKeyboardButton("📊 Statistik",
                                   callback_data="menu:stats")],
-            [InlineKeyboardButton("📖 Bantuan", callback_data="help")]])
+            [InlineKeyboardButton("📖 Panduan Admin", callback_data="help")]])
 
     async def menu_text() -> str:
         req = required_now(ctx)
-        return ("🛠️ **Menu Admin**\n"
-                "Kirim/forward file ke bot untuk membuat link, atau reply "
-                "file dengan `/genlink --alias nama --password x --max 100`.\n"
-                f"👥 Force-sub aktif ({ctx.cfg.force_sub_mode}): "
-                f"{len(req)} channel"
-                + (f" — {', '.join(str(c) for c in req)}" if req
-                   else " (nonaktif)"))
+        lines = [
+            "🛠️ **Panel Admin**",
+            "━━━━━━━━━━━━━━━━━━━━",
+            "Kirim/forward file atau album untuk buat link cepat.",
+            "Reply file dengan `/genlink [opsi]` untuk aturan kustom.",
+            "",
+            f"📣 **Force-Sub Aktif ({ctx.cfg.force_sub_mode})**",
+        ]
+        if req:
+            for ch in req:
+                title = str(ch)
+                try:
+                    chat = await ctx.app.get_chat(ch)
+                    if chat.title:
+                        title = md_escape(chat.title)
+                except Exception:
+                    pass
+                lines.append(f"▸ {title}")
+        else:
+            lines.append("▸ Nonaktif")
+        return "\n".join(lines)
 
     @ctx.on_message(filters.command("menu") & filters.private & ctx.admin_filter)
     async def menu_cmd(_, msg: Message):
@@ -117,38 +132,28 @@ def register(ctx):
         await query.answer()
         if not ctx.is_admin(query.from_user.id):
             return
+        is_owner = query.from_user.id == ctx.cfg.owner_id
         if query.data.endswith("stats"):
-            if query.from_user.id == ctx.cfg.owner_id:
+            up = int(ctx.now() - STARTED)
+            if is_owner:
                 s = ctx.db.stats(now=int(ctx.now()))
                 sales = ctx.db.sales_stats(now=int(ctx.now()))
                 await query.message.reply(
-                    f"📊 User: {s['users']} • Link aktif: {s['links']} • "
-                    f"File: {s['files']} • Link pembeli: "
-                    f"{s['bound_links']} • Total unduh: {s['downloads']} • "
-                    f"Penjualan: {sales['purchases']}x "
-                    f"({sales['stars']} Stars)")
+                    format_stats(s, sales, up, is_owner=True))
             else:
                 s = ctx.db.stats(now=int(ctx.now()),
-                             created_by=query.from_user.id)
+                                 created_by=query.from_user.id)
                 await query.message.reply(
-                    f"📊 Link milikmu — aktif: {s['links']} dari "
-                    f"{s['links_total']} • File: {s['files']} • "
-                    f"Total unduh: {s['downloads']}")
+                    format_stats(s, None, up, is_owner=False))
         else:
             rows = ctx.db.recent_links(
-                10, created_by=None
-                if query.from_user.id == ctx.cfg.owner_id
-                else query.from_user.id)
+                10, created_by=None if is_owner else query.from_user.id)
             if not rows:
                 await query.message.reply("Belum ada link.")
                 return
-            await query.message.reply("\n".join(
-                f"#{r['id']} • {r['items']} file • ⬇️ {r['downloads']}x "
-                f"({r['unique_users']} user)"
-                + (f" • {md_escape(r['alias'] or r['label'])}"
-                   if (r["alias"] or r["label"]) else "")
-                + (" • 🌐 katalog" if r["public"] else "")
-                for r in rows))
+            await query.message.reply(
+                format_recent_links(
+                    rows, int(ctx.now()), own_only=not is_owner))
 
     @ctx.on_message(filters.command(["stats", "users"])
                 & filters.private & ctx.admin_filter)
@@ -157,33 +162,18 @@ def register(ctx):
             return
         # /users dan statistik global+penjualan khusus owner; admin
         # non-owner hanya ringkasan link buatannya sendiri.
-        if msg.command[0] == "users" \
-                and msg.from_user.id != ctx.cfg.owner_id:
+        is_owner = msg.from_user.id == ctx.cfg.owner_id
+        if msg.command[0] == "users" and not is_owner:
             await msg.reply("🔒 /users khusus owner bot.")
             return
         up = int(ctx.now() - STARTED)
-        if msg.from_user.id != ctx.cfg.owner_id:
+        if not is_owner:
             s = ctx.db.stats(now=int(ctx.now()), created_by=msg.from_user.id)
-            await msg.reply(
-                f"📊 **Statistik link milikmu**\n"
-                f"🔗 Link aktif: {s['links']} dari {s['links_total']}\n"
-                f"📦 File tersimpan: {s['files']}\n"
-                f"⬇️ Total unduh: {s['downloads']}\n"
-                f"⏱️ Uptime: {up // 3600}j {(up % 3600) // 60}m")
+            await msg.reply(format_stats(s, None, up, is_owner=False))
             return
         s = ctx.db.stats(now=int(ctx.now()))
         sales = ctx.db.sales_stats(now=int(ctx.now()))
-        await msg.reply(
-            f"📊 **Statistik**\n👥 User: {s['users']} "
-            f"(banned {s['banned']}, blocked {s['blocked']})\n"
-            f"🔗 Link aktif: {s['links']} dari {s['links_total']} "
-            f"(+{s['bound_links']} link pribadi pembeli)\n"
-            f"📦 File tersimpan: {s['files']}\n"
-            f"⬇️ Total unduh: {s['downloads']}\n"
-            f"⏱️ Uptime: {up // 3600}j {(up % 3600) // 60}m\n"
-            f"💰 Penjualan terpenuhi: {sales['purchases']}x "
-            f"({sales['stars']} Stars) • "
-            f"⭐ Premium aktif: {sales['premium_users']}")
+        await msg.reply(format_stats(s, sales, up, is_owner=True))
 
     @ctx.on_message(filters.command(["ban", "unban"]) & filters.private & ctx.admin_filter,
                 mutating=True)

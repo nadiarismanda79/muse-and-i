@@ -261,6 +261,7 @@ async def preflight(ctx) -> None:
         raise RuntimeError(
             "Konfigurasi force-subscribe bermasalah: "
             + "; ".join(problems))
+    await _sync_bot_commands(ctx)
     touch_heartbeat(ctx)
     log.info(
         "Preflight OK: @%s, DB %s, force-sub %s (%s channel), "
@@ -275,3 +276,59 @@ async def preflight(ctx) -> None:
     except Exception:
         log.warning("tidak bisa mengirim pesan online ke owner "
                     "(owner belum pernah /start ke bot?)")
+
+
+async def _sync_bot_commands(ctx) -> None:
+    """Sinkronkan tombol Menu bawaan Telegram sesuai role (user/admin/owner)."""
+    if not hasattr(ctx.app, "set_bot_commands"):
+        return
+    try:
+        from pyrogram.types import (BotCommand, BotCommandScopeChat,
+                                    BotCommandScopeDefault)
+    except Exception:
+        return
+    user_cmds = [
+        BotCommand("start", "Mulai bot"),
+        BotCommand("catalog", "Lihat katalog koleksi"),
+        BotCommand("premium", "Paket Premium 7/15/30 hari"),
+        BotCommand("help", "Cara pakai"),
+        BotCommand("ping", "Cek status bot"),
+        BotCommand("cancel", "Batal input password"),
+    ]
+    admin_cmds = [
+        *user_cmds,
+        BotCommand("menu", "Panel admin"),
+        BotCommand("genlink", "Buat link kustom (reply file)"),
+        BotCommand("links", "10 link terakhir"),
+        BotCommand("search", "Cari link"),
+        BotCommand("stats", "Statistik"),
+        BotCommand("extend", "Perpanjang masa aktif"),
+        BotCommand("publish", "Tampilkan di katalog"),
+        BotCommand("unpublish", "Tarik dari katalog"),
+        BotCommand("revoke", "Cabut link"),
+        BotCommand("ban", "Blokir user"),
+        BotCommand("unban", "Buka blokir user"),
+    ]
+    owner_cmds = [
+        *admin_cmds,
+        BotCommand("batch", "Bundle rentang post DB"),
+        BotCommand("users", "Statistik user & penjualan"),
+        BotCommand("broadcast", "Kirim pengumuman massal"),
+        BotCommand("cancelbroadcast", "Hentikan broadcast"),
+        BotCommand("resetfsub", "Reset force-sub user"),
+        BotCommand("backup", "Backup database"),
+        BotCommand("export", "Ekspor katalog CSV"),
+        BotCommand("refund", "Refund Telegram Stars"),
+    ]
+    try:
+        await ctx.app.set_bot_commands(
+            user_cmds, scope=BotCommandScopeDefault())
+    except Exception:
+        log.warning("set_bot_commands default gagal")
+    for admin_id in ctx.cfg.admin_ids:
+        try:
+            cmds = owner_cmds if admin_id == ctx.cfg.owner_id else admin_cmds
+            await ctx.app.set_bot_commands(
+                cmds, scope=BotCommandScopeChat(admin_id))
+        except Exception:
+            log.warning("set_bot_commands chat %s gagal", admin_id)

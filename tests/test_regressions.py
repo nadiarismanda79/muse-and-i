@@ -1013,7 +1013,7 @@ if HAS_PYROGRAM:
             msg = FakeMessage(admin, command=["stats"])
             await app._handlers["stats"](app, msg)
             text = msg.replies[0][0]
-            self.assertIn("milikmu", text)
+            self.assertIn("milikmu", text.lower())
             self.assertNotIn("Stars", text)
             msg = FakeMessage(admin, command=["users"])
             await app._handlers["stats"](app, msg)
@@ -1022,7 +1022,7 @@ if HAS_PYROGRAM:
             query = FakeQuery(admin, "menu:stats")
             await app._handlers["menu_button"](app, query)
             text = query.message.replies[0][0]
-            self.assertIn("milikmu", text)
+            self.assertIn("milikmu", text.lower())
             self.assertNotIn("Stars", text)
 
         async def test_strict_respects_assignment_lock(self):

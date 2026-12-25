@@ -173,16 +173,19 @@ class Config:
     default_link_ttl: int | None = 7 * 86400
     auto_delete_seconds: int = 0  # 0 = keep delivered files
     start_message: str = (
-        "Hallo, **{first_name}** 👋 akhirnya mampir juga ya.\n\n"
+        "Hallo, {first_name} 👋 akhirnya mampir juga ya.\n\n"
         "Di sini tempat koleksi file & konten pilihan. Punya linknya? "
         "Tinggal klik, sisanya aku yang urus.\n\n"
         "Males disuruh join-join dan klik-klik iklan? Ada /premium: "
         "7, 15, atau 30 hari, bayar pakai Stars."
     )
     force_sub_message: str = (
-        "Halo {first_name}\n\n"
-        "File yang kamu mau masih kekunci, join channel di bawah dulu, "
-        "terus tap **Saya Sudah Join**. Nggak perlu balik ke link awal.\n\n"
+        "Halo {first_name}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "File yang kamu mau masih kekunci.\n"
+        "▸ Join channel di bawah dulu\n"
+        "▸ Terus tap **Saya Sudah Join** (nggak perlu balik ke link awal)\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
         "Males join dan diputer-puter kek gasing? gas /premium langsung bebas crooot."
     )
     protect_content: bool = True  # default ON: no forward/save

@@ -14,7 +14,7 @@ from pyrogram import ContinuePropagation, StopPropagation, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import __version__
-from ..parsing import ALL_COMMANDS, STARTED, help_text_for, md_escape
+from ..parsing import ALL_COMMANDS, STARTED, help_text_for, user_mention
 from ..services.delivery import handle_token, open_link
 from ..services.forcesub import force_sub_markup, force_sub_ok
 from ..tokens import format_duration, verify_password
@@ -46,8 +46,7 @@ def register(ctx):
             return
         await msg.reply(
             ctx.cfg.start_message.replace(
-                "{first_name}",
-                md_escape(msg.from_user.first_name or "teman")),
+                "{first_name}", user_mention(msg.from_user)),
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("📚 Lihat Katalog",
                                       callback_data="open_catalog"),

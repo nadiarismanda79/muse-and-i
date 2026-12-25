@@ -14,7 +14,7 @@ import time
 from pyrogram.types import InlineKeyboardButton, Message
 
 from .config import Config
-from .tokens import parse_duration
+from .tokens import format_duration, parse_duration
 
 log = logging.getLogger("muse-and-i")
 STARTED = time.time()
@@ -163,6 +163,72 @@ def md_escape(text) -> str:
     termasuk ~~coret~~, ||spoiler||, --coret--, dan >quote."""
     escaped = re.sub(r"([\\_*`\[\]()~|>])", r"\\\1", str(text or ""))
     return escaped.replace("--", r"\-\-")
+
+
+def user_mention(user) -> str:
+    name = md_escape(getattr(user, "first_name", None) or "teman")
+    uid = getattr(user, "id", None)
+    return f"[{name}](tg://user?id={uid})" if uid else name
+
+
+def format_recent_links(rows, now_ts: int, own_only: bool = False) -> str:
+    sep = "━━━━━━━━━━━━━━━━━━━━"
+    header = "🔗 **10 Link Terakhir**" + (" (Milikmu)" if own_only else "")
+    blocks = [f"{header}\n{sep}"]
+    for r in rows:
+        if r["revoked"]:
+            dot = "🔴"
+        elif r["expires_at"] and r["expires_at"] < now_ts:
+            dot = "⌛"
+        else:
+            dot = "🟢"
+        label = r["label"]
+        alias = r["alias"]
+        if label and alias:
+            title = f"{md_escape(label)} (`{md_escape(alias)}`)"
+        elif alias:
+            title = f"`{md_escape(alias)}`"
+        elif label:
+            title = md_escape(label)
+        else:
+            title = f"Link #{r['id']}"
+        meta = [f"{r['items']} file",
+                f"⬇️ {r['downloads']}x ({r['unique_users']} user)"]
+        if r["price_stars"]:
+            meta.append(f"⭐ {r['price_stars']}")
+        if r["public"]:
+            meta.append("🌐 Katalog")
+        blocks.append(
+            f"{dot} **#{r['id']}** · {title}\n   ▸ " + " · ".join(meta))
+    return "\n\n".join(blocks)
+
+
+def format_stats(stats: dict, sales: dict | None, uptime_seconds: int,
+                 is_owner: bool) -> str:
+    sep = "━━━━━━━━━━━━━━━━━━━━"
+    uptime = format_duration(max(0, int(uptime_seconds)))
+    if not is_owner:
+        return (
+            f"📊 **Statistik Link Milikmu**\n{sep}\n"
+            f"▸ Link aktif: {stats['links']} / {stats['links_total']}\n"
+            f"▸ File tersimpan: {stats['files']} file\n"
+            f"▸ Total unduh: {stats['downloads']}x\n"
+            f"▸ ⏱️ Uptime: {uptime}")
+    sales = sales or {"purchases": 0, "stars": 0, "premium_users": 0}
+    return (
+        f"📊 **Statistik Bot**\n{sep}\n"
+        f"👥 **Pengguna**\n"
+        f"▸ Total: {stats['users']} user "
+        f"(diban {stats['banned']} · blokir bot {stats['blocked']})\n"
+        f"▸ Premium aktif: {sales['premium_users']} user\n\n"
+        f"📦 **Gudang & Trafik**\n"
+        f"▸ Link aktif: {stats['links']} / {stats['links_total']} "
+        f"(+{stats['bound_links']} link pembeli)\n"
+        f"▸ File tersimpan: {stats['files']} file · "
+        f"Total unduh: {stats['downloads']}x\n\n"
+        f"💰 **Penjualan Stars**\n"
+        f"▸ {sales['purchases']} transaksi · {sales['stars']} Stars\n\n"
+        f"⏱️ Uptime: {uptime}")
 
 
 def is_video(msg) -> bool:

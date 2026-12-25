@@ -23,38 +23,37 @@ log = logging.getLogger("muse-and-i")
 # -- Toko (Telegram Stars) -------------------------------------------------
 async def send_link_invoice(ctx, msg, link) -> None:
     name = link["label"] or link["alias"] or f"File #{link['id']}"
-    notes = []
-    if link["password_hash"]:
-        notes.append("🔐 File ini berpassword: setelah membayar kamu "
-                     "akan diminta password-nya sebelum file terkirim.")
-    if required_now(ctx):
-        notes.append("👥 Kamu juga wajib join channel yang ditentukan "
-                     "sebelum file terkirim.")
+    meta = []
     if link["max_downloads"]:
-        notes.append(f"⬇️ Kuota unduhmu sebagai pembeli: "
-                     f"{link['max_downloads']}x.")
+        meta.append(f"Kuota: {link['max_downloads']}x")
     if link["expires_at"]:
-        notes.append(
-            "⌛ Link pribadi kedaluwarsa "
-            + time.strftime("%d %b %Y %H:%M",
-                            time.localtime(link["expires_at"]))
-            + f" ({format_duration(link['expires_at'] - int(ctx.now()))} "
-              "lagi).")
+        meta.append(
+            "Aktif s/d " + time.strftime(
+                "%d %b %Y", time.localtime(link["expires_at"])))
+    reqs = []
+    if required_now(ctx):
+        reqs.append("wajib join channel")
+    if link["password_hash"]:
+        reqs.append("berpassword")
     plans = ctx.cfg.effective_premium_plans
     if len(plans) > 1:
         min_price = min(price for _days, price in plans)
-        premium_note = f" Atau /premium mulai {min_price} Stars."
+        premium_note = (
+            f"ketik /premium mulai {min_price} Stars "
+            "(bebas join & sponsor).")
     else:
         p_days, p_price = plans[0]
-        premium_note = (
-            f" Atau /premium: {p_days} hari {p_price} Stars.")
-    description = (
-        f"File ini {link['price_stars']} Stars. Abis bayar, kamu dapat "
-        "link pribadi yang cuma bisa dibuka akunmu. "
-        + " ".join(notes) + premium_note)
+        premium_note = f"ketik /premium ({p_days} hari {p_price} Stars)."
+    lines = [f"Link pribadi khusus akunmu ({link['price_stars']} Stars)."]
+    if meta:
+        lines.append("▸ " + " • ".join(meta))
+    if reqs:
+        lines.append("▸ Syarat: " + " & ".join(reqs))
+    lines.append(f"💡 Hemat: {premium_note}")
+    description = "\n".join(lines)[:255]
     await ctx.app.send_invoice(
         msg.chat.id, title=f"⭐ {name}"[:32],
-        description=description[:255], currency="XTR",
+        description=description, currency="XTR",
         prices=[LabeledPrice(name[:32], int(link["price_stars"]))],
         payload=f"link:{link['id']}:{link['price_stars']}")
 
