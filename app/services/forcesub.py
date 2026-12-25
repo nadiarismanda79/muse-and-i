@@ -11,6 +11,7 @@ from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import UserNotParticipant
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from ..parsing import md_escape
 from ..rotation import required_channels
 
 log = logging.getLogger("muse-and-i")
@@ -183,7 +184,11 @@ async def force_sub_markup(ctx, missing: list[int],
 
 
 async def force_sub_prompt(ctx, msg, missing: list[int],
-                           retry_link_id: int | None = None):
+                           retry_link_id: int | None = None,
+                           user=None):
     markup = await force_sub_markup(
         ctx, missing, retry_link_id=retry_link_id)
-    await msg.reply(ctx.cfg.force_sub_message, reply_markup=markup)
+    who = user or getattr(msg, "from_user", None)
+    first_name = md_escape(getattr(who, "first_name", None) or "teman")
+    text = ctx.cfg.force_sub_message.replace("{first_name}", first_name)
+    await msg.reply(text, reply_markup=markup)

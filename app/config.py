@@ -180,10 +180,10 @@ class Config:
         "7, 15, atau 30 hari, bayar pakai Stars."
     )
     force_sub_message: str = (
-        "Dikit lagi kebuka.\n"
-        "Join channel di bawah dulu, terus tap **Saya Sudah Join**. "
-        "Nggak perlu balik ke link awal.\n\n"
-        "Males join dan diputer puter kek gasing? gas /premium langsung bebas crooot."
+        "Halo {first_name}\n\n"
+        "File yang kamu mau masih kekunci, join channel di bawah dulu, "
+        "terus tap **Saya Sudah Join**. Nggak perlu balik ke link awal.\n\n"
+        "Males join dan diputer-puter kek gasing? gas /premium langsung bebas crooot."
     )
     protect_content: bool = True  # default ON: no forward/save
     video_link_ttl: int | None = None  # None = video links never expire

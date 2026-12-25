@@ -195,7 +195,7 @@ def media_info(msg: Message) -> tuple[str | None, str | None]:
 
 USER_HELP_TEXT = """**Cara pakai, singkat aja**
 
-• Punya link? Klik, nanti aku kirim filenya. Kalau disuruh join, join dulu lalu tap **Saya Sudah Join**.
+• Punya link? Klik, nanti aku kirim filenya. Kalau disuruh join, join dulu aja habis itu tap **Saya Sudah Join**.
 • `/catalog` — lihat-lihat koleksi
 • `@bot kata_kunci` — cari file dari chat mana aja
 • `/premium` — bebas join & sponsor (7/15/30 hari){paid_perk}

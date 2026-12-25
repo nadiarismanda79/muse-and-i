@@ -49,7 +49,7 @@ def register(ctx):
                 "{first_name}",
                 md_escape(msg.from_user.first_name or "teman")),
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📚 Intip Katalog",
+                [InlineKeyboardButton("📚 Lihat Katalog",
                                       callback_data="open_catalog"),
                  InlineKeyboardButton("⭐ Premium",
                                       callback_data="buy_premium")],
@@ -76,7 +76,7 @@ def register(ctx):
         markup = None
         if not ctx.is_admin(query.from_user.id):
             markup = InlineKeyboardMarkup([[
-                InlineKeyboardButton("📚 Intip Katalog",
+                InlineKeyboardButton("📚 Lihat Katalog",
                                      callback_data="open_catalog"),
                 InlineKeyboardButton("⭐ Premium",
                                      callback_data="buy_premium")]])
@@ -114,9 +114,9 @@ def register(ctx):
         missing = await force_sub_ok(ctx, user.id)
         if missing:
             await query.answer(
-                f"Maaf bosku, tugas belum lengkap, masih {len(missing)} "
+                f"Maaf bosku, tugas belum lengkap!\n\nMasih {len(missing)} "
                 "channel lagi yang belum selesai. Join dulu, terus tap lagi, "
-                "okey ?",
+                "okey?",
                 show_alert=True)
             markup = await force_sub_markup(
                 ctx, missing, retry_link_id=link_id)
@@ -180,7 +180,7 @@ def register(ctx):
         markup = None
         if not ctx.is_admin(msg.from_user.id):
             markup = InlineKeyboardMarkup([[
-                InlineKeyboardButton("📚 Intip Katalog",
+                InlineKeyboardButton("📚 Lihat Katalog",
                                      callback_data="open_catalog"),
                 InlineKeyboardButton("⭐ Premium",
                                      callback_data="buy_premium")]])
@@ -198,12 +198,6 @@ def register(ctx):
         t0 = time.perf_counter()
         m = await msg.reply("Bentar, aku cek dulu…")
         tg_ms = int((time.perf_counter() - t0) * 1000)
-        if tg_ms < 150:
-            quality = "🟢 Ngebut"
-        elif tg_ms <= 400:
-            quality = "🟡 Lumayan"
-        else:
-            quality = "🟠 Agak lemot"
         t_db = time.perf_counter()
         ctx.db._one("SELECT 1")
         db_ms = (time.perf_counter() - t_db) * 1000
@@ -217,11 +211,11 @@ def register(ctx):
         elif ctx.is_admin(uid):
             status_text = "🛠️ Admin"
         else:
-            status_text = "Gratis (males join-join? gabung /premium)"
+            status_text = "Gratis\n\nMales join-join? ayo gabung /premium sekarang"
         lines = [
             "**Masih hidup, tenang.** 🏓",
             "",
-            f"Telegram: `{tg_ms} ms` ({quality})",
+            f"Telegram: `{tg_ms} ms`",
             f"Database: `{db_ms:.1f} ms`",
             f"Nyala sejak: {uptime}",
             f"Akunmu: {status_text}",

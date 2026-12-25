@@ -346,6 +346,8 @@ if HAS_PYROGRAM:
             msg = FakeMessage(user)
             await app._open_link(msg, db.get_link_by_id(lid), user)
             self.assertEqual(len(msg.replies), 1)
+            self.assertIn("User", msg.replies[0][0])
+            self.assertNotIn("{first_name}", msg.replies[0][0])
             prompt_kb = msg.replies[0][1]["reply_markup"].inline_keyboard
             callbacks = [b.callback_data for row in prompt_kb for b in row
                          if b.callback_data]

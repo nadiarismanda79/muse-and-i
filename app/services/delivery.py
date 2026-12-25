@@ -309,7 +309,7 @@ async def open_link(ctx, msg, link, user, basis: str = "token",
         ctx.pending_fsub[(user.id, link["id"])] = (
             basis, skip_ads, ctx.now() + 1800)
         await force_sub_prompt(
-            ctx, msg, missing, retry_link_id=link["id"])
+            ctx, msg, missing, retry_link_id=link["id"], user=user)
         return
     if decision == "password_locked":
         until = ctx.db.password_locked_until(link["id"])
@@ -336,7 +336,8 @@ async def gate_or_deliver(ctx, msg, link, user=None, skip_ads=False,
         ctx.pending_delivery_at[(user.id, link["id"])] = ctx.now() + 600
         ctx.pending_delivery_basis[(user.id, link["id"])] = basis
         await msg.reply(
-            "Udah siap. Tap **🎬 Buka Konten** buat ambil filenya.",
+            "Udah siap? Tap Tombol Buka Konten buat ambil/nonton filenya.\n\n"
+            "Klik Sponsor biar layanan ini tetap aktif dan gratis!",
             reply_markup=InlineKeyboardMarkup(
                 access_buttons(ctx.cfg, link["id"])))
         return
