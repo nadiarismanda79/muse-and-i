@@ -1,0 +1,338 @@
+import asyncio
+import os
+import sqlite3
+import sys
+import pathlib
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from app.config import Config
+from app.db import DB, PARTIAL_DELIVERY_TTL_SECONDS
+from app.ratelimit import RateLimiter
+from app.tokens import (hash_password, hash_token, new_token, parse_duration,
+                        valid_token_format, verify_password)
+
+import importlib.util
+
+HAS_PYROGRAM = importlib.util.find_spec("pyrogram") is not None
+
+try:
+    from helpers import (FakeClient, FakeMessage, FakeQuery, FakeUser,
+                         make_app, payment_msg)
+except ImportError:  # dijalankan sebagai paket tests.*
+    from tests.helpers import (FakeClient, FakeMessage, FakeQuery, FakeUser,
+                               make_app, payment_msg)
+
+if HAS_PYROGRAM:
+    from pyrogram.enums import ChatMemberStatus
+    from pyrogram.errors import FloodWait, UserNotParticipant
+
+    from app.bot import build_client
+
+
+if HAS_PYROGRAM:
+    class HandlerTest(unittest.IsolatedAsyncioTestCase):
+        async def test_paid_password_link_full_flow(self):
+            app, db, _ = make_app(force_sub_channels=[-10])
+            app.joined[3] = {-10}
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "film.mp4")],
+                price_stars=50, max_downloads=1,
+                password_hash=hash_password("rahasia"), label="Film")
+            buyer = FakeUser(3)
+            # Invoice wajib menyebut password + kewajiban join channel.
+            await app._open_link(FakeMessage(buyer), db.get_link_by_id(lid),
+                                 buyer)
+            self.assertEqual(len(app.invoices), 1)
+            description = app.invoices[0][1]["description"]
+            self.assertIn("berpassword", description)
+            self.assertIn("join channel", description)
+            # Bayar: link pribadi dibuat, password diminta, file belum kirim.
+            msg = payment_msg(buyer, f"link:{lid}:50", 50, "charge-1")
+            await app._handlers["paid"](app, msg)
+            self.assertTrue(db.has_purchased(3, lid))
+            self.assertEqual(app.copies, [])
+            self.assertTrue(any("link pribadimu" in t
+                                for t, _ in msg.replies))
+            self.assertTrue(any("password" in t.lower()
+                                for t, _ in msg.replies))
+            # Redelivery pembayaran yang sama: tidak ada link/kiriman kedua.
+            msg2 = payment_msg(buyer, f"link:{lid}:50", 50, "charge-1")
+            await app._handlers["paid"](app, msg2)
+            self.assertEqual(db.stats()["links_total"], 1)
+            self.assertEqual(db.stats()["bound_links"], 1)
+            self.assertEqual(app.copies, [])
+            # Password benar -> file terkirim dari link pribadi.
+            pw = FakeMessage(buyer, text="rahasia")
+            from pyrogram import StopPropagation
+            with self.assertRaises(StopPropagation):
+                await app._handlers["password_reply"](app, pw)
+            self.assertEqual(len(app.copies), 1)
+            # Counter induk dikreditkan siklus pengiriman pembeli.
+            self.assertEqual(db.get_link_by_id(lid)["downloads"], 1)
+
+        async def test_paid_quota_is_per_buyer(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], price_stars=10,
+                                 max_downloads=1, label="Ebook")
+            for uid in (3, 4):
+                msg = payment_msg(FakeUser(uid), f"link:{lid}:10", 10,
+                                  f"charge-{uid}")
+                await app._handlers["paid"](app, msg)
+            self.assertEqual(len(app.copies), 2)
+            self.assertEqual(db.get_link_by_id(lid)["downloads"], 2)
+            # Pembeli pertama membuka lagi: bound mati -> ditawari beli
+            # ulang (invoice baru), bukan terkunci selamanya.
+            buyer = FakeUser(3)
+            msg = FakeMessage(buyer)
+            await app._open_link(msg, db.get_link_by_id(lid), buyer)
+            self.assertEqual(len(app.copies), 2)
+            self.assertEqual(len(app.invoices), 1)
+
+        async def test_premium_redelivery_and_refund(self):
+            app, db, _ = make_app()
+            user = FakeUser(3)
+            await app._handlers["paid"](
+                app, payment_msg(user, "premium:100", 100, "p-1"))
+            until = db.premium_until(3)
+            self.assertTrue(db.is_premium(3))
+            await app._handlers["paid"](
+                app, payment_msg(user, "premium:100", 100, "p-1"))
+            self.assertEqual(db.premium_until(3), until)  # tidak dobel
+            msg = FakeMessage(user)
+            msg.payment_refunded = types.SimpleNamespace(
+                telegram_payment_charge_id="p-1")
+            await app._handlers["payment_refunded"](app, msg)
+            self.assertFalse(db.is_premium(3))
+
+        async def test_payment_mismatch_recorded_and_alarmed(self):
+            app, db, _ = make_app()
+            user = FakeUser(3)
+            msg = payment_msg(user, "premium:100", 50, "bad-1")
+            await app._handlers["paid"](app, msg)
+            purchase = db.get_purchase("bad-1")
+            self.assertEqual(purchase["status"], "rejected")
+            self.assertFalse(db.is_premium(3))
+            self.assertTrue(any(chat == 1 for chat, _ in app.sent))
+
+        async def test_catalog_idor_rejected_public_ok(self):
+            app, db, _ = make_app()
+            private_id = db.create_link(hash_token(new_token()), 1,
+                                        [(10, "u", "rahasia")],
+                                        label="Rahasia")
+            public_id = db.create_link(hash_token(new_token()), 1,
+                                       [(11, "v", "publik")],
+                                       label="Publik", public=True)
+            user = FakeUser(3)
+            query = FakeQuery(user, f"open:{private_id}")
+            await app._handlers["catalog_open"](app, query)
+            self.assertEqual(app.copies, [])
+            query2 = FakeQuery(user, f"open:{public_id}")
+            await app._handlers["catalog_open"](app, query2)
+            self.assertEqual(len(app.copies), 1)
+
+        async def test_ban_matrix_and_admin_tiers(self):
+            app, db, _ = make_app()
+            db.set_banned(9, True)
+            banned = FakeUser(9)
+            for name, msg in (
+                    ("start", FakeMessage(banned, text="/start")),
+                    ("catalog_cmd", FakeMessage(banned)),
+                    ("premium_cmd", FakeMessage(banned)),
+                    ("help_cmd", FakeMessage(banned))):
+                await app._handlers[name](app, msg)
+            query = FakeQuery(banned, "buy_premium")
+            await app._handlers["buy_premium_button"](app, query)
+            self.assertEqual(app.invoices, [])
+            self.assertEqual(app.copies, [])
+            # Admin non-owner tidak bisa backup/export/ban admin.
+            admin = FakeUser(2)
+            for name in ("backup_cmd", "export_cmd"):
+                msg = FakeMessage(admin)
+                await app._handlers[name](app, msg)
+                self.assertTrue(any("owner" in t for t, _ in msg.replies),
+                                name)
+                self.assertEqual(msg.documents, [])
+            msg = FakeMessage(admin, command=["ban", "1"])
+            await app._handlers["ban"](app, msg)
+            self.assertFalse(db.is_banned(1))
+            # Admin ter-ban ditolak semua perintah admin.
+            db.set_banned(2, True)
+            msg = FakeMessage(admin)
+            await app._handlers["menu_cmd"](app, msg)
+            self.assertTrue(any("dicabut" in t for t, _ in msg.replies))
+            msg = FakeMessage(admin, text="halo")
+            msg.media = object()
+            await app._handlers["admin_upload"](app, msg)
+            self.assertTrue(any("dicabut" in t for t, _ in msg.replies))
+
+        async def test_owner_backup_works(self):
+            app, db, _ = make_app()
+            owner = FakeUser(1)
+            msg = FakeMessage(owner)
+            await app._handlers["backup_cmd"](app, msg)
+            self.assertEqual(len(msg.documents), 1)
+            self.assertIn("SHA-256", msg.documents[0][1])
+
+        async def test_force_sub_assignment_survives_rotation(self):
+            t0 = 259200 * 1000  # periode rotasi persis: pool [-10,-11]
+            clock = [float(t0)]
+            app, db, cfg = make_app(
+                clock=lambda: clock[0],
+                force_sub_pool=[-10, -11, -12, -13], force_sub_active=2,
+                force_sub_rotate_days=3, force_sub_mode="balanced",
+                force_sub_recheck_hours=6, force_sub_lock_days=30)
+            user_id = 3
+            app.joined[user_id] = {-10, -11}
+            self.assertEqual(await app._force_sub_ok(user_id), [])
+            # 4 hari kemudian rotasi sudah pindah ke [-12,-13], tetapi
+            # assignment lama (30 hari) tetap yang ditagih.
+            clock[0] = t0 + 4 * 86400
+            self.assertEqual(await app._force_sub_ok(user_id), [])
+            # Channel fixed baru langsung ditagih walau assignment berlaku.
+            cfg.force_sub_fixed = [-99]
+            self.assertEqual(await app._force_sub_ok(user_id), [-99])
+            app.joined[user_id].add(-99)
+            self.assertEqual(await app._force_sub_ok(user_id), [])
+            # Setelah assignment berakhir, channel periode berjalan ditagih.
+            clock[0] = t0 + 34 * 86400
+            missing = await app._force_sub_ok(user_id)
+            self.assertTrue(missing)
+            self.assertNotIn(-10, missing)
+
+        async def test_force_sub_loose_no_recheck_until_assignment_end(self):
+            t0 = 259200 * 1000
+            clock = [float(t0)]
+            app, db, cfg = make_app(
+                clock=lambda: clock[0],
+                force_sub_pool=[-10, -11, -12, -13], force_sub_active=2,
+                force_sub_rotate_days=3, force_sub_mode="loose",
+                force_sub_lock_days=30)
+            app.joined[3] = {-10, -11}
+            self.assertEqual(await app._force_sub_ok(3), [])
+            app.joined[3] = set()  # left semua channel
+            clock[0] = t0 + 10 * 86400
+            self.assertEqual(await app._force_sub_ok(3), [])
+
+        async def test_deliver_partial_journal_retry_only_failed(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "a"), (11, "v", "b")],
+                                 max_downloads=1)
+            app.copy_failures[11] = RuntimeError("gagal")
+            user = FakeUser(3)
+            msg = FakeMessage(user)
+            await app._open_link(msg, db.get_link_by_id(lid), user)
+            self.assertEqual(len(app.copies), 1)
+            # Parsial MENGONSUMSI kuota (jurnal), bukan mengembalikan.
+            self.assertEqual(db.get_link_by_id(lid)["downloads"], 1)
+            # Retry hanya mengirim item yang gagal, tanpa kuota baru.
+            msg2 = FakeMessage(user)
+            await app._open_link(msg2, db.get_link_by_id(lid), user)
+            self.assertEqual([c[2] for c in app.copies], [10, 11])
+            # Siklus lengkap: buka lagi kena kuota habis.
+            msg3 = FakeMessage(user)
+            await app._open_link(msg3, db.get_link_by_id(lid), user)
+            self.assertEqual(len(app.copies), 2)
+            self.assertTrue(any("Kuota" in t for t, _ in msg3.replies))
+
+        async def test_deliver_zero_sent_returns_quota(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "a")], max_downloads=1)
+            app.copy_failures[10] = RuntimeError("gagal")
+            user = FakeUser(3)
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
+            self.assertEqual(db.get_link_by_id(lid)["downloads"], 0)
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
+            self.assertEqual(len(app.copies), 1)
+
+        async def test_broadcast_queue_resume_and_floodwait(self):
+            app, db, _ = make_app()
+            db.upsert_user(3, "a", "A")
+            db.upsert_user(4, "b", "B")
+            bid = db.create_broadcast(1, "text", "halo", None, None, [3, 4])
+            db.mark_recipient(bid, 3, "sent")
+            processed = await app._process_broadcast_batch()
+            self.assertEqual(processed, 1)  # hanya user 4, tanpa duplikat
+            self.assertEqual(db.broadcast_progress(bid)["sent"], 2)
+            # FloodWait: penerima tetap pending dengan jadwal retry.
+            bid2 = db.create_broadcast(1, "copy", None, -1001, 77, [3])
+            app.copy_failures[77] = FloodWait(120)
+            await app._process_broadcast_batch()
+            row = db.next_broadcast_recipients(now=int(time.time()) + 1000)
+            self.assertEqual(len(row), 1)
+            self.assertEqual(row[0]["broadcast_id"], bid2)
+
+        async def test_cleanup_delivery_backoff_and_dead_letter(self):
+            app, db, _ = make_app()
+            past = int(time.time()) - 10
+            db.schedule_delete(3, 50, past)
+            app.delete_error = RuntimeError("sementara")
+            await app._process_cleanup_once()
+            rows = db.due_deliveries(now=int(time.time()) + 10000)
+            self.assertEqual(rows[0]["attempts"], 1)
+
+            class MessageIdInvalid(Exception):
+                pass
+            db.schedule_delete(3, 51, past)
+            app.delete_error = MessageIdInvalid()
+            await app._process_cleanup_once()
+            remaining = [r["message_id"] for r in
+                         db.due_deliveries(now=int(time.time()) + 100000)]
+            self.assertNotIn(51, remaining)
+
+        async def test_pre_checkout_rejects_already_bought(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "f")], price_stars=50)
+            db.record_payment_received("c1", 3, lid, 50, "XTR",
+                                       f"link:{lid}:50")
+            db.fulfill_link_purchase(
+                "c1", lid, 3, hash_token(new_token()), [(10, "u", "f")],
+                None, None, None, "F", 1)
+            query = types.SimpleNamespace(
+                id="q1", payload=f"link:{lid}:50",
+                from_user=FakeUser(3), total_amount=50, currency="XTR")
+            await app._handlers["pre_checkout"](app, query)
+            self.assertEqual(app.pre_checkout_answers[0][1], False)
+
+        async def test_album_becomes_one_link(self):
+            app, db, _ = make_app()
+            admin = FakeUser(1)
+            for _ in range(3):
+                msg = FakeMessage(admin)
+                msg.media = object()
+                msg.media_group_id = "album-1"
+                await app._handlers["admin_upload"](app, msg)
+            await asyncio.sleep(2.3)
+            self.assertEqual(db.stats()["links_total"], 1)
+            self.assertEqual(db.stats()["files"], 3)
+        async def test_cancel_cmd_banned_user_ignored(self):
+            app, db, _ = make_app()
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "f")],
+                password_hash=hash_password("rahasia"))
+            user = FakeUser(3)
+            db.upsert_user(3, "user3", "User")
+            db.set_pending_password(
+                3, lid, "token", int(time.time()) + 3600)
+            db.set_banned(3, True)
+            msg = FakeMessage(user, text="/cancel", command=["cancel"])
+            await app._handlers["cancel_cmd"](app, msg)
+            self.assertEqual(msg.replies, [])
+            self.assertEqual(len(db.pending_passwords(3)), 1)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

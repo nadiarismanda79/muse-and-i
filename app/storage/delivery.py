@@ -63,6 +63,18 @@ class DeliveryMixin:
                     "SELECT * FROM delivery_reservations "
                     "WHERE link_id=? AND user_id=?",
                     (link_id, user_id)).fetchone()
+                if existing and existing["state"] == "partial" \
+                        and existing["updated_at"] \
+                        <= now - PARTIAL_DELIVERY_TTL_SECONDS:
+                    # Partial basi (>TTL) tidak dihidupkan ulang: hapus
+                    # reservasi + jurnalnya, lanjut sebagai reservasi baru.
+                    self.conn.execute(
+                        "DELETE FROM delivery_journal WHERE link_id=? "
+                        "AND user_id=?", (link_id, user_id))
+                    self.conn.execute(
+                        "DELETE FROM delivery_reservations WHERE link_id=? "
+                        "AND user_id=?", (link_id, user_id))
+                    existing = None
                 if existing:
                     self.conn.execute(
                         "UPDATE delivery_reservations SET updated_at=? "

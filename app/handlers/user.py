@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from pyrogram import ContinuePropagation, StopPropagation, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -111,6 +112,8 @@ def register(ctx):
     @ctx.on_message(filters.command("cancel") & filters.private)
     async def cancel_cmd(_, msg: Message):
         ctx.touch(msg.from_user)
+        if ctx.db.is_banned(msg.from_user.id):
+            return
         if ctx.db.clear_pending_passwords(msg.from_user.id):
             await msg.reply("✅ Sesi password dibatalkan.")
         else:
