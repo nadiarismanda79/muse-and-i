@@ -19,6 +19,7 @@ from .tokens import format_duration, parse_duration
 log = logging.getLogger("muse-and-i")
 STARTED = time.time()
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
+CARD_SEP = "────────────────────"
 
 
 RESERVED_ALIASES = {"catalog", "katalog"}
@@ -172,16 +173,13 @@ def user_mention(user) -> str:
 
 
 def format_recent_links(rows, now_ts: int, own_only: bool = False) -> str:
-    sep = "━━━━━━━━━━━━━━━━━━━━"
-    header = "🔗 **10 Link Terakhir**" + (" (Milikmu)" if own_only else "")
-    blocks = [f"{header}\n{sep}"]
+    header = (
+        "🔗 **10 Link Terakhir**"
+        + (" (Milikmu)" if own_only else "")
+        + f"\n{CARD_SEP}"
+    )
+    items = []
     for r in rows:
-        if r["revoked"]:
-            dot = "🔴"
-        elif r["expires_at"] and r["expires_at"] < now_ts:
-            dot = "⌛"
-        else:
-            dot = "🟢"
         label = r["label"]
         alias = r["alias"]
         if label and alias:
@@ -198,36 +196,73 @@ def format_recent_links(rows, now_ts: int, own_only: bool = False) -> str:
             meta.append(f"⭐ {r['price_stars']}")
         if r["public"]:
             meta.append("🌐 Katalog")
-        blocks.append(
-            f"{dot} **#{r['id']}** · {title}\n   ▸ " + " · ".join(meta))
-    return "\n\n".join(blocks)
+        if r["revoked"]:
+            meta.append("Dicabut")
+        elif r["expires_at"] and r["expires_at"] < now_ts:
+            meta.append("Kedaluwarsa")
+        items.append(f"**#{r['id']}** · {title}\n" + " · ".join(meta))
+    footer = f"{CARD_SEP}\nKetik `/search kata_kunci` untuk mencari link."
+    return header + "\n" + "\n\n".join(items) + "\n" + footer
+
+
+def format_search_results(rows, keyword: str, now_ts: int) -> str:
+    header = f"🔎 **Hasil Pencarian ·** `{md_escape(keyword)}`\n{CARD_SEP}"
+    items = []
+    for r in rows:
+        label = r["label"]
+        alias = r["alias"]
+        caption = r["caption"]
+        if label and alias:
+            title = f"{md_escape(label)} (`{md_escape(alias)}`)"
+        elif alias:
+            title = f"`{md_escape(alias)}`"
+        elif label:
+            title = md_escape(label)
+        elif caption:
+            title = md_escape(str(caption)[:80])
+        else:
+            title = f"Link #{r['id']}"
+        meta = [f"⬇️ {r['downloads']}x"]
+        if r["price_stars"]:
+            meta.append(f"⭐ {r['price_stars']}")
+        if r["public"]:
+            meta.append("🌐 Katalog")
+        if r["revoked"]:
+            meta.append("Dicabut")
+        elif r["expires_at"] and r["expires_at"] < now_ts:
+            meta.append("Kedaluwarsa")
+        items.append(f"**#{r['id']}** · {title}\n▸ " + " · ".join(meta))
+    footer = f"{CARD_SEP}\nMenampilkan maks. 10 hasil terbaru."
+    return header + "\n" + "\n\n".join(items) + "\n" + footer
 
 
 def format_stats(stats: dict, sales: dict | None, uptime_seconds: int,
                  is_owner: bool) -> str:
-    sep = "━━━━━━━━━━━━━━━━━━━━"
     uptime = format_duration(max(0, int(uptime_seconds)))
     if not is_owner:
         return (
-            f"📊 **Statistik Link Milikmu**\n{sep}\n"
-            f"▸ Link aktif: {stats['links']} / {stats['links_total']}\n"
-            f"▸ File tersimpan: {stats['files']} file\n"
-            f"▸ Total unduh: {stats['downloads']}x\n"
-            f"▸ ⏱️ Uptime: {uptime}")
+            f"📊 **Statistik Link Milikmu**\n{CARD_SEP}\n"
+            f"▸ Link aktif    : `{stats['links']}` / `{stats['links_total']}`\n"
+            f"▸ File tersimpan: `{stats['files']}` file\n"
+            f"▸ Total unduh   : `{stats['downloads']}x`\n"
+            f"{CARD_SEP}\n"
+            f"⏱️ Uptime: {uptime}")
     sales = sales or {"purchases": 0, "stars": 0, "premium_users": 0}
     return (
-        f"📊 **Statistik Bot**\n{sep}\n"
-        f"👥 **Pengguna**\n"
-        f"▸ Total: {stats['users']} user "
-        f"(diban {stats['banned']} · blokir bot {stats['blocked']})\n"
-        f"▸ Premium aktif: {sales['premium_users']} user\n\n"
-        f"📦 **Gudang & Trafik**\n"
-        f"▸ Link aktif: {stats['links']} / {stats['links_total']} "
-        f"(+{stats['bound_links']} link pembeli)\n"
-        f"▸ File tersimpan: {stats['files']} file · "
-        f"Total unduh: {stats['downloads']}x\n\n"
-        f"💰 **Penjualan Stars**\n"
-        f"▸ {sales['purchases']} transaksi · {sales['stars']} Stars\n\n"
+        f"📊 **Statistik Bot**\n{CARD_SEP}\n"
+        f"**Pengguna**\n"
+        f"▸ Total         : `{stats['users']}` user "
+        f"(diban `{stats['banned']}` · blokir `{stats['blocked']}`)\n"
+        f"▸ Premium aktif : `{sales['premium_users']}` user\n\n"
+        f"**Gudang & Trafik**\n"
+        f"▸ Link aktif    : `{stats['links']}` / `{stats['links_total']}` "
+        f"(+`{stats['bound_links']}` link pembeli)\n"
+        f"▸ File & unduh  : `{stats['files']}` file · "
+        f"`{stats['downloads']}x` unduh\n\n"
+        f"**Penjualan Stars**\n"
+        f"▸ Terpenuhi     : `{sales['purchases']}x` transaksi · "
+        f"`{sales['stars']} Stars`\n"
+        f"{CARD_SEP}\n"
         f"⏱️ Uptime: {uptime}")
 
 
@@ -259,79 +294,84 @@ def media_info(msg: Message) -> tuple[str | None, str | None]:
     return unique, caption
 
 
-USER_HELP_TEXT = """**Cara pakai, singkat aja**
+USER_HELP_TEXT = f"""📖 **Panduan Singkat**
+{CARD_SEP}
+▸ Buka Konten : Klik link yang dibagikan, ikuti verifikasi, file langsung dikirim.
+▸ Katalog     : Ketik /catalog untuk melihat koleksi & daftar terlaris.
+▸ Cari Cepat  : Ketik `@bot kata_kunci` di chat mana pun.
+▸ Premium     : Ketik /premium (7, 15, atau 30 hari via Stars){{paid_perk}}.
+▸ Lainnya     : /ping (cek status) · /cancel (batal input password).
+{CARD_SEP}
+Gunakan tombol di bawah untuk akses cepat."""
 
-• Punya link? Klik, nanti aku kirim filenya. Kalau disuruh join, join dulu aja habis itu tap **Saya Sudah Join**.
-• `/catalog` — lihat-lihat koleksi
-• `@bot kata_kunci` — cari file dari chat mana aja
-• `/premium` — bebas join & sponsor (7/15/30 hari){paid_perk}
-• `/cancel` — batal masukin password
-• `/ping` — cek aku masih hidup nggak"""
 
-
-ADMIN_HELP_TEXT = """📖 **Bantuan Admin**
-
+ADMIN_HELP_TEXT = f"""📖 **Panduan Admin**
+{CARD_SEP}
 **Umum**
-/start — mulai / ambil file dari link
-/help — panduan ini
-/ping — cek status & koneksi bot
-/premium — pilih paket Premium (Telegram Stars)
-/catalog — jelajahi katalog per kategori (juga /katalog)
-Inline: ketik `@bot kata_kunci` di chat mana pun untuk mencari katalog
-/cancel — batalkan prompt password yang sedang aktif
+▸ /start — mulai / ambil file dari link
+▸ /help — panduan ini
+▸ /ping — cek status & koneksi bot
+▸ /premium — pilih paket Premium (Telegram Stars)
+▸ /catalog — jelajahi katalog per kategori (juga /katalog)
+▸ Inline: ketik `@bot kata_kunci` di chat mana pun untuk mencari katalog
+▸ /cancel — batalkan prompt password yang sedang aktif
 
 **Admin**
-Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
-/menu — menu admin (tombol)
-/genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force`
-  • `--public` wajib agar tampil di katalog; `--category/--tags` hanya metadata
-  • `--price` menjual via Stars; `--max` = kuota unduh per pembeli
-  • `--password` minimal 6 karakter dan tidak boleh berbentuk perintah bot; 20 tebakan salah/10 menit mengunci link 30 menit
-  • admin non-owner hanya mengelola link buatannya sendiri
-/links — 10 link terakhir + statistik unduh (milik sendiri)
-/revoke — `/revoke <token|alias|#id>` (link berbayar: akses pembeli ikut tercabut)
-/publish · /unpublish — tampilkan / tarik link dari katalog
-/extend — `/extend <token|alias|#id> 7d` (link permanen tidak diubah)
-/search — cari dari label/alias/kategori/tag/caption (milik sendiri)
-/stats — statistik link milikmu
-/ban · /unban — `/ban <user_id>` (hanya user biasa, dan hanya mencabut ban buatanmu sendiri)"""
+▸ Kirim/forward file atau album ke bot → otomatis dibuatkan link
+▸ /menu — panel admin (tombol)
+▸ /genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force`
+  · `--public` wajib agar tampil di katalog; `--category/--tags` hanya metadata
+  · `--price` menjual via Stars; `--max` = kuota unduh per pembeli
+  · `--password` minimal 6 karakter dan tidak boleh berbentuk perintah bot; 20 tebakan salah/10 menit mengunci link 30 menit
+  · admin non-owner hanya mengelola link buatannya sendiri
+▸ /links — 10 link terakhir + statistik unduh (milik sendiri)
+▸ /revoke — `/revoke <token|alias|#id>` (link berbayar: akses pembeli ikut tercabut)
+▸ /publish · /unpublish — tampilkan / tarik link dari katalog
+▸ /extend — `/extend <token|alias|#id> 7d` (link permanen tidak diubah)
+▸ /search — cari dari label/alias/kategori/tag/caption (milik sendiri)
+▸ /stats — statistik link milikmu
+▸ /ban · /unban — `/ban <user_id>` (hanya user biasa, dan hanya mencabut ban buatanmu sendiri)
+{CARD_SEP}
+Gunakan /menu untuk akses cepat ke statistik & link terbaru."""
 
 
-HELP_TEXT = """📖 **Bantuan**
-
+HELP_TEXT = f"""📖 **Panduan Owner & Admin**
+{CARD_SEP}
 **Umum**
-/start — mulai / ambil file dari link
-/help — panduan ini
-/ping — cek status & koneksi bot
-/premium — beli/perpanjang Premium (Telegram Stars)
-/catalog — jelajahi katalog per kategori (juga /katalog)
-Inline: ketik `@bot kata_kunci` di chat mana pun untuk mencari katalog
-/cancel — batalkan prompt password yang sedang aktif
+▸ /start — mulai / ambil file dari link
+▸ /help — panduan ini
+▸ /ping — cek status & koneksi bot
+▸ /premium — beli/perpanjang Premium (Telegram Stars)
+▸ /catalog — jelajahi katalog per kategori (juga /katalog)
+▸ Inline: ketik `@bot kata_kunci` di chat mana pun untuk mencari katalog
+▸ /cancel — batalkan prompt password yang sedang aktif
 
 **Admin**
-Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
-/menu — menu admin (tombol)
-/genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force`
-  • `--public` wajib agar tampil di katalog; `--category/--tags` hanya metadata
-  • `--price` menjual via Stars; `--max` = kuota unduh per pembeli
-  • `--password` minimal 6 karakter dan tidak boleh berbentuk perintah bot; 20 tebakan salah/10 menit mengunci link 30 menit
-  • admin non-owner hanya mengelola link buatannya sendiri
-/links — 10 link terakhir + statistik unduh (admin non-owner: milik sendiri)
-/revoke — `/revoke <token|alias|#id>` (link berbayar: akses pembeli ikut tercabut)
-/publish · /unpublish — tampilkan / tarik link dari katalog
-/extend — `/extend <token|alias|#id> 7d` (link permanen tidak diubah)
-/search — cari dari label/alias/kategori/tag/caption (admin non-owner: milik sendiri)
-/stats · /users — statistik bot
-/ban · /unban — `/ban <user_id>` (admin non-owner: hanya user biasa, dan hanya mencabut ban buatannya sendiri)
+▸ Kirim/forward file atau album ke bot → otomatis dibuatkan link
+▸ /menu — panel admin (tombol)
+▸ /genlink — reply file: `/genlink --alias nama --expires 7d --max 100 --password rahasia --once --price 50 --category Video --tags anime,hd --public --label teks --force`
+  · `--public` wajib agar tampil di katalog; `--category/--tags` hanya metadata
+  · `--price` menjual via Stars; `--max` = kuota unduh per pembeli
+  · `--password` minimal 6 karakter dan tidak boleh berbentuk perintah bot; 20 tebakan salah/10 menit mengunci link 30 menit
+  · admin non-owner hanya mengelola link buatannya sendiri
+▸ /links — 10 link terakhir + statistik unduh (admin non-owner: milik sendiri)
+▸ /revoke — `/revoke <token|alias|#id>` (link berbayar: akses pembeli ikut tercabut)
+▸ /publish · /unpublish — tampilkan / tarik link dari katalog
+▸ /extend — `/extend <token|alias|#id> 7d` (link permanen tidak diubah)
+▸ /search — cari dari label/alias/kategori/tag/caption (admin non-owner: milik sendiri)
+▸ /stats · /users — statistik bot
+▸ /ban · /unban — `/ban <user_id>` (admin non-owner: hanya user biasa, dan hanya mencabut ban buatanmu sendiri)
 
 **Owner saja**
-/batch — `/batch <id_awal> <id_akhir> [opsi sama seperti /genlink]`
-/broadcast — reply pesan atau `/broadcast teks` (antrean persisten)
-/cancelbroadcast — `/cancelbroadcast <id>`
-/resetfsub — `/resetfsub <user_id>` reset assignment force-subscribe
-/backup — salinan database + checksum SHA-256
-/export — ekspor katalog publik ke CSV
-/refund — `/refund <charge_id>` kembalikan Stars + cabut entitlement"""
+▸ /batch — `/batch <id_awal> <id_akhir> [opsi sama seperti /genlink]`
+▸ /broadcast — reply pesan atau `/broadcast teks` (antrean persisten)
+▸ /cancelbroadcast — `/cancelbroadcast <id>`
+▸ /resetfsub — `/resetfsub <user_id>` reset assignment force-subscribe
+▸ /backup — salinan database + checksum SHA-256
+▸ /export — ekspor katalog publik ke CSV
+▸ /refund — `/refund <charge_id>` kembalikan Stars + cabut entitlement
+{CARD_SEP}
+Gunakan /menu untuk membuka panel kontrol."""
 
 
 def help_text_for(ctx, user_id: int, bot_username: str) -> str:
@@ -340,7 +380,8 @@ def help_text_for(ctx, user_id: int, bot_username: str) -> str:
         return HELP_TEXT.replace("@bot", mention)
     if ctx.is_admin(user_id):
         return ADMIN_HELP_TEXT.replace("@bot", mention)
-    paid_perk = (", plus semua file berbayar ikut kebuka"
-                 if ctx.cfg.premium_includes_paid_links else "")
+    paid_perk = (" — bebas join, sponsor & semua konten VIP"
+                 if ctx.cfg.premium_includes_paid_links
+                 else " — bebas join & sponsor")
     return USER_HELP_TEXT.replace("@bot", mention).format(
         paid_perk=paid_perk)

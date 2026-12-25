@@ -12,9 +12,9 @@ import logging
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..parsing import (ALL_COMMANDS, format_recent_links, is_video,
-                       md_escape, media_info, parse_options,
-                       split_command_args)
+from ..parsing import (ALL_COMMANDS, CARD_SEP, format_recent_links,
+                       format_search_results, is_video, md_escape, media_info,
+                       parse_options, split_command_args)
 from ..tokens import format_duration, hash_password, hash_token, new_token, parse_duration
 
 log = logging.getLogger("muse-and-i")
@@ -59,35 +59,39 @@ def register(ctx):
             tags=opts.get("tags"), public=bool(opts.get("public")))
         url = f"https://t.me/{username}?start={alias or token}"
         lines = [
-            f"✅ **Link #{link_id} Siap Dibagikan**",
-            "━━━━━━━━━━━━━━━━━━━━",
+            f"✅ **Link #{link_id} Dibuat**",
+            CARD_SEP,
             f"🔗 {url}",
             "",
-            f"▸ {len(items)} file · ⏳ {format_duration(ttl)}",
+            f"▸ Konten  : {len(items)} file · Masa aktif `{format_duration(ttl)}`",
         ]
         if opts.get("price"):
-            price_line = f"▸ ⭐ {opts['price']} Stars"
+            price_line = f"▸ Harga   : `{opts['price']} Stars`"
             if opts["max"]:
-                price_line += f" · ⬇️ maks {opts['max']}x / pembeli"
+                price_line += f" · Kuota `{opts['max']}x` / pembeli"
             lines.append(price_line)
         elif opts["max"]:
-            lines.append(f"▸ ⬇️ Maks {opts['max']}x unduh")
+            lines.append(f"▸ Kuota   : Maks `{opts['max']}x` unduh")
         if opts["password"]:
-            lines.append("▸ 🔐 Berpassword")
+            lines.append("▸ Keamanan: 🔐 Berpassword")
         if alias:
-            lines.append(f"▸ 🏷️ Alias: `{alias}`")
+            lines.append(f"▸ Alias   : `{alias}`")
         if opts.get("public"):
             cat = (md_escape(opts["category"])
                    if opts.get("category") else "Umum")
-            tags = (f" (#{md_escape(opts['tags']).replace(',', ' #')})"
+            tags = (f" (`#{md_escape(opts['tags']).replace(',', ' #')}`)"
                     if opts.get("tags") else "")
-            lines.append(f"▸ 🌐 Katalog: {cat}{tags}")
+            lines.append(f"▸ Katalog : 🌐 {cat}{tags}")
         elif opts.get("category") or opts.get("tags"):
             cat = (md_escape(opts["category"])
                    if opts.get("category") else "tanpa kategori")
-            tags = (f" (#{md_escape(opts['tags']).replace(',', ' #')})"
+            tags = (f" (`#{md_escape(opts['tags']).replace(',', ' #')}`)"
                     if opts.get("tags") else "")
-            lines.append(f"▸ 🗂️ Metadata: {cat}{tags} (tidak di katalog)")
+            lines.append(f"▸ Metadata: {cat}{tags} (tidak di katalog)")
+        lines.append(CARD_SEP)
+        lines.append(
+            "Siap dibagikan. QR code dikirim di bawah ini."
+            if ctx.cfg.qr_enabled else "Siap dibagikan.")
         return "\n".join(lines), url, link_id
 
     async def reply_link(msg, items, opts, video: bool = False) -> int:
@@ -96,7 +100,7 @@ def register(ctx):
             await msg.reply(text, reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("📊 Statistik",
                                      callback_data="menu:stats"),
-                InlineKeyboardButton("🔗 Link terakhir",
+                InlineKeyboardButton("🔗 Link Terakhir",
                                      callback_data="menu:links")]]))
         except Exception:
             # Link SUDAH ter-commit: jangan hapus salinan file. Coba
@@ -324,8 +328,12 @@ def register(ctx):
                            if link else (False, []))
         if changed and buyers:
             await msg.reply(
-                f"✅ Link dicabut. Link pribadi {len(buyers)} pembeli "
-                "ikut tercabut.")
+                f"✅ **Link #{link['id']} Dicabut**\n"
+                f"{CARD_SEP}\n"
+                f"▸ Link pribadi `{len(buyers)}` pembeli ikut tercabut.\n"
+                f"{CARD_SEP}\n"
+                "Daftar user terdampak dikirim ke chat owner untuk "
+                "pertimbangan /refund.")
             await ctx.alarm_owner(
                 f"🗑️ Link berbayar #{link['id']} dicabut; akses "
                 f"{len(buyers)} pembeli ikut tercabut: "
@@ -412,20 +420,7 @@ def register(ctx):
         if not rows:
             await msg.reply("Tidak ditemukan.")
             return
-        blocks = [f"🔎 **Hasil Pencarian:** `{md_escape(kw)}`\n"
-                  "━━━━━━━━━━━━━━━━━━━━"]
-        for r in rows:
-            if r["revoked"]:
-                dot = "🔴"
-            elif r["expires_at"] and r["expires_at"] < ctx.now():
-                dot = "⌛"
-            else:
-                dot = "🟢"
-            name = r["alias"] or r["label"] or r["caption"] or "-"
-            blocks.append(
-                f"{dot} **#{r['id']}** · {md_escape(str(name)[:80])}\n"
-                f"   ▸ ⬇️ {r['downloads']}x")
-        await msg.reply("\n\n".join(blocks))
+        await msg.reply(format_search_results(rows, kw, int(ctx.now())))
 
     @ctx.on_message(filters.private & ctx.admin_filter
                 & ~filters.command(ALL_COMMANDS), mutating=True)

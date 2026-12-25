@@ -173,20 +173,26 @@ class Config:
     default_link_ttl: int | None = 7 * 86400
     auto_delete_seconds: int = 0  # 0 = keep delivered files
     start_message: str = (
-        "Hallo, {first_name} 👋 akhirnya mampir juga ya.\n\n"
-        "Di sini tempat koleksi file & konten pilihan. Punya linknya? "
-        "Tinggal klik, sisanya aku yang urus.\n\n"
-        "Males disuruh join-join dan klik-klik iklan? Ada /premium: "
-        "7, 15, atau 30 hari, bayar pakai Stars."
+        "Halo {first_name}\n"
+        "────────────────────\n"
+        "Selamat datang di koleksi file & konten pilihan.\n"
+        "Punya link konten? Tinggal buka, bot langsung kirim filenya ke sini.\n\n"
+        "▸ Lihat koleksi tersedia lewat Katalog\n"
+        "▸ Cari cepat dari chat mana pun lewat inline bot\n"
+        "────────────────────\n"
+        "Mau akses instan tanpa syarat join channel & tanpa sponsor?\n"
+        "Cek paket /premium (7, 15, atau 30 hari via Telegram Stars)."
     )
     force_sub_message: str = (
         "Halo {first_name}\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "File yang kamu mau masih kekunci.\n"
-        "▸ Join channel di bawah dulu\n"
-        "▸ Terus tap **Saya Sudah Join** (nggak perlu balik ke link awal)\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Males join dan diputer-puter kek gasing? gas /premium langsung bebas crooot."
+        "────────────────────\n"
+        "**Akses Terkunci**\n\n"
+        "Konten yang kamu pilih butuh verifikasi singkat:\n"
+        "▸ Join channel di bawah terlebih dahulu\n"
+        "▸ Setelah itu tap tombol **Saya Sudah Join**\n"
+        "────────────────────\n"
+        "Ingin langsung buka tanpa syarat join & tanpa sponsor?\n"
+        "Gunakan /premium (tersedia 7, 15, dan 30 hari)."
     )
     protect_content: bool = True  # default ON: no forward/save
     video_link_ttl: int | None = None  # None = video links never expire
@@ -194,7 +200,7 @@ class Config:
     ads_enabled: bool = False
     ads_count: int = 2
     ads_links: list[str] = field(default_factory=list)
-    ads_button_text: str = "📣 Sponsor — klik dulu"
+    ads_button_text: str = "📣 Sponsor — kunjungi di sini"
     # Rotasi force-subscribe
     force_sub_pool: list[int] = field(default_factory=list)
     force_sub_fixed: list[int] = field(default_factory=list)

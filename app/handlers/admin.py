@@ -17,7 +17,7 @@ import time
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..parsing import (STARTED, format_recent_links, format_stats,
+from ..parsing import (CARD_SEP, STARTED, format_recent_links, format_stats,
                        md_escape, split_command_args)
 from ..services.forcesub import required_now
 
@@ -48,10 +48,12 @@ def register(ctx):
             digest = await asyncio.to_thread(_hash_file)
             await msg.reply_document(
                 str(dest),
-                caption=("💾 Backup database bot. Simpan di tempat aman — "
-                         "berisi data pengguna & hash password.\n"
-                         f"SHA-256: `{digest}`\n"
-                         "Restore: lihat README bagian Backup & Restore."))
+                caption=(
+                    f"💾 **Backup Database**\n{CARD_SEP}\n"
+                    f"▸ SHA-256: `{digest}`\n"
+                    f"{CARD_SEP}\n"
+                    "Simpan di tempat aman (berisi data user & hash password)."
+                ))
         finally:
             dest.unlink(missing_ok=True)
 
@@ -86,7 +88,11 @@ def register(ctx):
         data = io.BytesIO(buf.getvalue().encode())
         data.name = "katalog.csv"
         await msg.reply_document(
-            data, caption=f"📊 Ekspor katalog (CSV): {total} link publik.")
+            data,
+            caption=(
+                f"📊 **Ekspor Katalog (CSV)**\n{CARD_SEP}\n"
+                f"▸ Total : `{total}` link publik"
+            ))
 
     # -- menu admin ---------------------------------------------------------------
     def menu_markup():
@@ -101,11 +107,12 @@ def register(ctx):
         req = required_now(ctx)
         lines = [
             "🛠️ **Panel Admin**",
-            "━━━━━━━━━━━━━━━━━━━━",
-            "Kirim/forward file atau album untuk buat link cepat.",
-            "Reply file dengan `/genlink [opsi]` untuk aturan kustom.",
+            CARD_SEP,
+            "**Panduan Cepat**",
+            "▸ Kirim/forward file atau album → otomatis jadi 1 link",
+            "▸ Reply file dengan `/genlink [opsi]` → link kustom",
             "",
-            f"📣 **Force-Sub Aktif ({ctx.cfg.force_sub_mode})**",
+            f"**Force-Sub Aktif (`{ctx.cfg.force_sub_mode}`)**",
         ]
         if req:
             for ch in req:
@@ -119,6 +126,10 @@ def register(ctx):
                 lines.append(f"▸ {title}")
         else:
             lines.append("▸ Nonaktif")
+        lines.extend([
+            CARD_SEP,
+            "Gunakan tombol di bawah untuk memantau bot.",
+        ])
         return "\n".join(lines)
 
     @ctx.on_message(filters.command("menu") & filters.private & ctx.admin_filter)
@@ -270,6 +281,8 @@ def register(ctx):
             return
         ctx.db.mark_refunded(charge_id, now=int(ctx.now()))
         await msg.reply(
-            f"↩️ Refund {purchase['stars']} Stars ke user "
-            f"{purchase['user_id']} selesai; entitlement dicabut.")
+            f"↩️ **Refund Selesai**\n{CARD_SEP}\n"
+            f"▸ Pembeli : `{purchase['user_id']}`\n"
+            f"▸ Nominal : `{purchase['stars']} Stars`\n"
+            f"▸ Status  : Entitlement dicabut")
 

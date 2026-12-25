@@ -213,7 +213,7 @@ class LinksMixin:
         pattern = f"%{_like_escape(keyword)}%"
         sql = (
             "SELECT l.id, l.downloads, l.expires_at, l.revoked, l.alias, "
-            "l.label, l.category, l.created_by, "
+            "l.label, l.category, l.public, l.price_stars, l.created_by, "
             "(SELECT i.caption FROM link_items i WHERE i.link_id=l.id "
             "AND i.caption LIKE ? ESCAPE '\\' ORDER BY i.message_id "
             "LIMIT 1) AS caption FROM links l "

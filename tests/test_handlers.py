@@ -46,11 +46,30 @@ if HAS_PYROGRAM:
                 price_stars=50, max_downloads=1,
                 password_hash=hash_password("rahasia"), label="Film")
             buyer = FakeUser(3)
-            # Invoice wajib menyebut password + kewajiban join channel.
-            await app._open_link(FakeMessage(buyer), db.get_link_by_id(lid),
+            # Lapis 1: kartu Checkout VIP (belum memanggil send_invoice).
+            checkout_msg = FakeMessage(buyer)
+            await app._open_link(checkout_msg, db.get_link_by_id(lid),
                                  buyer)
+            self.assertEqual(app.invoices, [])
+            self.assertEqual(len(checkout_msg.replies), 1)
+            card_text, card_kw = checkout_msg.replies[0]
+            self.assertIn("Berpassword", card_text)
+            self.assertIn("join channel", card_text)
+            self.assertIn("────────────────────", card_text)
+            self.assertNotIn("💡", card_text)
+            card_cbs = [
+                b.callback_data
+                for row in card_kw["reply_markup"].inline_keyboard
+                for b in row if b.callback_data
+            ]
+            self.assertIn(f"buy_link:{lid}", card_cbs)
+            # Lapis 2: klik tombol Bayar Sekarang -> invoice 1 baris bersih.
+            await app._handlers["buy_link_button"](
+                app, FakeQuery(buyer, f"buy_link:{lid}"))
             self.assertEqual(len(app.invoices), 1)
             description = app.invoices[0][1]["description"]
+            self.assertNotIn("\n", description)
+            self.assertLessEqual(len(description), 255)
             self.assertIn("berpassword", description)
             self.assertIn("join channel", description)
             # Bayar: link pribadi dibuat, password diminta, file belum kirim.
@@ -89,11 +108,15 @@ if HAS_PYROGRAM:
             self.assertEqual(len(app.copies), 2)
             self.assertEqual(db.get_link_by_id(lid)["downloads"], 2)
             # Pembeli pertama membuka lagi: bound mati -> ditawari beli
-            # ulang (invoice baru), bukan terkunci selamanya.
+            # ulang (kartu Checkout VIP -> klik Bayar -> invoice baru),
+            # bukan terkunci selamanya.
             buyer = FakeUser(3)
             msg = FakeMessage(buyer)
             await app._open_link(msg, db.get_link_by_id(lid), buyer)
             self.assertEqual(len(app.copies), 2)
+            self.assertEqual(app.invoices, [])
+            await app._handlers["buy_link_button"](
+                app, FakeQuery(buyer, f"buy_link:{lid}"))
             self.assertEqual(len(app.invoices), 1)
 
         async def test_premium_redelivery_and_refund(self):
@@ -412,7 +435,7 @@ if HAS_PYROGRAM:
                     app, FakeQuery(user, f"fsub_retry:{secret}"))
             q_lim = FakeQuery(user, f"fsub_retry:{secret}")
             await app._handlers["fsub_retry_button"](app, q_lim)
-            self.assertIn("Sabar, tunggu bentar", q_lim.answers[-1][0][0])
+            self.assertIn("Tunggu sebentar", q_lim.answers[-1][0][0])
 
         async def test_help_role_separation(self):
             app, _db, _ = make_app()
@@ -457,9 +480,9 @@ if HAS_PYROGRAM:
             m_user.reply = track_reply
             await app._handlers["ping"](app, m_user)
             user_ping = sent[-1].edits[-1]
-            self.assertIn("Telegram:", user_ping)
-            self.assertIn("Nyala sejak:", user_ping)
-            self.assertIn("Akunmu:", user_ping)
+            self.assertIn("Telegram", user_ping)
+            self.assertIn("Uptime", user_ping)
+            self.assertIn("Akunmu", user_ping)
             self.assertNotIn("Heartbeat", user_ping)
 
             m_owner = FakeMessage(FakeUser(1), command=["ping"])
@@ -534,14 +557,55 @@ if HAS_PYROGRAM:
                 password_hash=hash_password("rahasia"),
                 expires_at=int(time.time()) + 7 * 86400)
             user = FakeUser(3)
-            await app._open_link(
-                FakeMessage(user), db.get_link_by_id(lid), user)
+            msg = FakeMessage(user)
+            await app._open_link(msg, db.get_link_by_id(lid), user)
+            card = msg.replies[0][0]
+            self.assertIn("────────────────────", card)
+            self.assertIn("/premium", card)
+            self.assertIn("5x", card)
+            self.assertIn("join channel", card)
+            self.assertIn("Berpassword", card)
+            for forbidden in ("💡", "🔴", "🟢", "⌛"):
+                self.assertNotIn(forbidden, card)
+            await app._handlers["buy_link_button"](
+                app, FakeQuery(user, f"buy_link:{lid}"))
             desc = app.invoices[-1][1]["description"]
+            self.assertNotIn("\n", desc)
             self.assertLessEqual(len(desc), 255)
-            self.assertIn("/premium", desc)
             self.assertIn("join channel", desc)
             self.assertIn("berpassword", desc)
             self.assertIn("5x", desc)
+
+        async def test_vip_checkout_anti_idor_and_expiry(self):
+            clock = [1_700_000_000.0]
+            app, db, _ = make_app(clock=lambda: clock[0])
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u1", "f1")],
+                label="Rahasia VIP", price_stars=25)
+            user = FakeUser(3)
+            # Tanpa sesi pending_checkout -> ditolak (anti-IDOR).
+            q_idor = FakeQuery(user, f"buy_link:{lid}")
+            await app._handlers["buy_link_button"](app, q_idor)
+            self.assertEqual(app.invoices, [])
+            self.assertTrue(q_idor.answers[-1][1].get("show_alert"))
+
+            # Sesi ada lalu kedaluwarsa -> ditolak.
+            await app._open_link(
+                FakeMessage(user), db.get_link_by_id(lid), user)
+            clock[0] += 1805
+            q_exp = FakeQuery(user, f"buy_link:{lid}")
+            await app._handlers["buy_link_button"](app, q_exp)
+            self.assertEqual(app.invoices, [])
+            self.assertTrue(q_exp.answers[-1][1].get("show_alert"))
+
+            # Link dicabut di antara kartu checkout & tap Bayar -> ditolak.
+            await app._open_link(
+                FakeMessage(user), db.get_link_by_id(lid), user)
+            db.revoke_by_id(lid)
+            q_rev = FakeQuery(user, f"buy_link:{lid}")
+            await app._handlers["buy_link_button"](app, q_rev)
+            self.assertEqual(app.invoices, [])
+            self.assertTrue(q_rev.answers[-1][1].get("show_alert"))
 
         async def test_admin_links_and_stats_cards_consistent(self):
             app, db, _ = make_app()
@@ -549,23 +613,56 @@ if HAS_PYROGRAM:
                 hash_token(new_token()), 1, [(10, "u1", "f1")],
                 label="Paket VIP 01", alias="vip-01",
                 price_stars=25, public=True)
-            # /links dan menu:links memakai format kartu identik.
+            exp_id = db.create_link(
+                hash_token(new_token()), 1, [(11, "u2", "f2")],
+                label="Link Lama",
+                expires_at=int(time.time()) - 60)
+            rev_id = db.create_link(
+                hash_token(new_token()), 1, [(12, "u3", "f3")],
+                label="Link Cabut")
+            db.revoke_by_id(rev_id)
+            # /links dan menu:links memakai format kartu identik tanpa dot.
             m_links = FakeMessage(FakeUser(1), command=["links"])
             await app._handlers["links"](app, m_links)
             q_links = FakeQuery(FakeUser(1), "menu:links")
             await app._handlers["menu_button"](app, q_links)
             txt_links = m_links.replies[0][0]
             self.assertEqual(txt_links, q_links.message.replies[0][0])
-            self.assertIn("🟢", txt_links)
+            for forbidden in ("🔴", "🟢", "⌛", "💡"):
+                self.assertNotIn(forbidden, txt_links)
+            self.assertIn("────────────────────", txt_links)
             self.assertIn("vip-01", txt_links)
             self.assertIn("⭐ 25", txt_links)
+            self.assertIn("Kedaluwarsa", txt_links)
+            self.assertIn("Dicabut", txt_links)
+            self.assertIn(f"#{exp_id}", txt_links)
             # /stats owner vs non-owner.
             m_owner = FakeMessage(FakeUser(1), command=["stats"])
             await app._handlers["stats"](app, m_owner)
             self.assertIn("Penjualan Stars", m_owner.replies[0][0])
+            self.assertIn("────────────────────", m_owner.replies[0][0])
             m_adm = FakeMessage(FakeUser(2), command=["stats"])
             await app._handlers["stats"](app, m_adm)
             self.assertNotIn("Stars", m_adm.replies[0][0])
+
+        async def test_search_card_clean_no_dots_and_catalog_tag(self):
+            app, db, _ = make_app()
+            db.create_link(
+                hash_token(new_token()), 1, [(10, "u1", "f1")],
+                label="Koleksi Viral 01", alias="viral-01", public=True)
+            rev = db.create_link(
+                hash_token(new_token()), 1, [(11, "u2", "f2")],
+                label="Koleksi Viral Cabut")
+            db.revoke_by_id(rev)
+            msg = FakeMessage(FakeUser(1), command=["search", "viral"])
+            await app._handlers["search"](app, msg)
+            text = msg.replies[0][0]
+            self.assertIn("🔎", text)
+            self.assertIn("────────────────────", text)
+            self.assertIn("🌐 Katalog", text)
+            self.assertIn("Dicabut", text)
+            for forbidden in ("🔴", "🟢", "⌛", "💡"):
+                self.assertNotIn(forbidden, text)
 
 
 

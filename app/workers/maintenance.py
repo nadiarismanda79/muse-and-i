@@ -12,7 +12,8 @@ import pathlib
 from pyrogram.enums import ChatMemberStatus, ChatType
 from pyrogram.errors import FloodWait
 
-from ..parsing import PERMANENT_DELETE_ERRORS, md_escape
+from .. import __version__
+from ..parsing import CARD_SEP, PERMANENT_DELETE_ERRORS, md_escape
 from ..tokens import format_duration, hash_token, new_token
 from ..services.forcesub import required_now
 from ..services.payments import parse_payload, verify_purchase
@@ -143,8 +144,8 @@ async def process_cleanup_once(ctx) -> None:
         try:
             await ctx.app.send_message(
                 purchase["user_id"],
-                "Pembayaranmu yang sempat nyangkut udah beres. Buka lagi "
-                "link-nya atau cek /premium.")
+                "Pembayaranmu yang sempat tertunda sudah diproses. Silakan "
+                "buka ulang link-nya atau cek /premium.")
         except Exception:
             log.warning("notifikasi sweeper ke user %s gagal",
                         purchase["user_id"])
@@ -173,6 +174,10 @@ async def process_cleanup_once(ctx) -> None:
                       if exp < ctx.now()]
         for k in stale_fsub:
             ctx.pending_fsub.pop(k, None)
+        stale_checkout = [k for k, (_b, exp) in ctx.pending_checkout.items()
+                          if exp < ctx.now()]
+        for k in stale_checkout:
+            ctx.pending_checkout.pop(k, None)
         ctx.db.prune_retention(now=int(ctx.now()))
         for orphan in pathlib.Path(ctx.workdir).glob("backup-*.db"):
             try:
@@ -271,8 +276,10 @@ async def preflight(ctx) -> None:
     try:
         await ctx.app.send_message(
             ctx.cfg.owner_id,
-            f"✅ Bot @{me.username} online. Force-sub: "
-            f"{ctx.cfg.force_sub_mode}, {len(required_now(ctx))} channel wajib.")
+            f"✅ **Bot @{me.username} Online** · v{__version__}\n"
+            f"{CARD_SEP}\n"
+            f"▸ Force-Sub : `{ctx.cfg.force_sub_mode}` "
+            f"({len(required_now(ctx))} channel wajib)")
     except Exception:
         log.warning("tidak bisa mengirim pesan online ke owner "
                     "(owner belum pernah /start ke bot?)")

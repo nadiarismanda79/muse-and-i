@@ -14,7 +14,7 @@ from pyrogram import ContinuePropagation, StopPropagation, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import __version__
-from ..parsing import ALL_COMMANDS, STARTED, help_text_for, user_mention
+from ..parsing import ALL_COMMANDS, CARD_SEP, STARTED, help_text_for, user_mention
 from ..services.delivery import handle_token, open_link
 from ..services.forcesub import force_sub_markup, force_sub_ok
 from ..tokens import format_duration, verify_password
@@ -50,7 +50,7 @@ def register(ctx):
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("📚 Lihat Katalog",
                                       callback_data="open_catalog"),
-                 InlineKeyboardButton("⭐ Premium",
+                 InlineKeyboardButton("⭐ Paket Premium",
                                       callback_data="buy_premium")],
                 [InlineKeyboardButton("📖 Cara Pakai", callback_data="help")]]))
 
@@ -62,7 +62,8 @@ def register(ctx):
             return
         if not ctx.limiters["catalog"].allow(query.from_user.id,
                                              action="catalog"):
-            await query.message.reply("Pelan-pelan dong, coba lagi sebentar.")
+            await query.message.reply(
+                "Terlalu cepat. Tunggu sebentar lalu coba lagi.")
             return
         await ctx.show_catalog(query.message, user_id=query.from_user.id)
 
@@ -77,7 +78,7 @@ def register(ctx):
             markup = InlineKeyboardMarkup([[
                 InlineKeyboardButton("📚 Lihat Katalog",
                                      callback_data="open_catalog"),
-                InlineKeyboardButton("⭐ Premium",
+                InlineKeyboardButton("⭐ Paket Premium",
                                      callback_data="buy_premium")]])
         await query.message.reply(
             help_text_for(ctx, query.from_user.id, await ctx.bot_username()),
@@ -94,28 +95,27 @@ def register(ctx):
         if not ctx.limiters["fsub_refresh"].allow(
                 user.id, action="fsub_refresh"):
             await query.answer(
-                "Sabar, tunggu bentar bos. Bot juga butuh mikir...",
+                "Tunggu sebentar sebelum cek ulang ya.",
                 show_alert=False)
             return
         link_id = int(query.data.split(":")[1])
         if link_id > 2**63 - 1:
-            await query.answer("Sesi ini nggak valid.", show_alert=True)
+            await query.answer("Sesi tidak valid.", show_alert=True)
             return
         key = (user.id, link_id)
         state = ctx.pending_fsub.get(key)
         if state is None or state[2] < ctx.now():
             ctx.pending_fsub.pop(key, None)
             await query.answer(
-                "Sesinya udah basi. Buka atau minta lagi link-nya ya.",
+                "Sesi sudah berakhir. Silakan buka ulang link-nya.",
                 show_alert=True)
             return
         basis, skip_ads, _exp = state
         missing = await force_sub_ok(ctx, user.id)
         if missing:
             await query.answer(
-                f"Maaf bosku, tugas belum lengkap!\n\nMasih {len(missing)} "
-                "channel lagi yang belum selesai. Join dulu, terus tap lagi, "
-                "okey?",
+                f"Belum lengkap — masih {len(missing)} channel yang belum "
+                "kamu join. Join dulu lalu tap lagi.",
                 show_alert=True)
             markup = await force_sub_markup(
                 ctx, missing, retry_link_id=link_id)
@@ -125,14 +125,13 @@ def register(ctx):
                 pass  # MessageNotModified atau pesan lama tak bisa diedit
             return
         ctx.pending_fsub.pop(key, None)
-        await query.answer(
-            "Beres, join-mu udah kebaca. Selamat berfapfap ria!")
+        await query.answer("Verifikasi berhasil.")
         try:
             await query.message.delete()
         except Exception:
             try:
                 await query.message.edit(
-                    "Beres, join-mu udah kebaca.", reply_markup=None)
+                    "✅ Verifikasi channel berhasil.", reply_markup=None)
             except Exception:
                 pass
         link = ctx.db.get_link_by_id(link_id)
@@ -147,11 +146,12 @@ def register(ctx):
             return
         if not ctx.limiters["callback"].allow(query.from_user.id,
                                           action="callback"):
-            await query.message.reply("Pelan-pelan dong, coba lagi sebentar.")
+            await query.message.reply(
+                "Terlalu cepat. Tunggu sebentar lalu coba lagi.")
             return
         link_id = int(query.data.split(":")[1])
         if link_id > 2**63 - 1:
-            await query.message.reply("Panel ini nggak valid.")
+            await query.message.reply("Panel tidak valid.")
             return
         key = (query.from_user.id, link_id)
         expiry = ctx.pending_delivery_at.pop(key, None)
@@ -159,7 +159,7 @@ def register(ctx):
         if key not in ctx.pending_delivery or (expiry and expiry < ctx.now()):
             ctx.pending_delivery.discard(key)
             await query.message.reply(
-                "Panelnya udah basi. Buka lagi link-nya.")
+                "Panel sudah berakhir. Silakan buka ulang link-nya.")
             return
         ctx.pending_delivery.discard(key)
         link = ctx.db.get_link_by_id(link_id)
@@ -181,7 +181,7 @@ def register(ctx):
             markup = InlineKeyboardMarkup([[
                 InlineKeyboardButton("📚 Lihat Katalog",
                                      callback_data="open_catalog"),
-                InlineKeyboardButton("⭐ Premium",
+                InlineKeyboardButton("⭐ Paket Premium",
                                      callback_data="buy_premium")]])
         await msg.reply(
             help_text_for(ctx, msg.from_user.id, await ctx.bot_username()),
@@ -195,7 +195,7 @@ def register(ctx):
         if not await ctx.rate_ok(msg, "help"):
             return
         t0 = time.perf_counter()
-        m = await msg.reply("Bentar, aku cek dulu…")
+        m = await msg.reply("Memeriksa status layanan…")
         tg_ms = int((time.perf_counter() - t0) * 1000)
         t_db = time.perf_counter()
         ctx.db._one("SELECT 1")
@@ -205,19 +205,23 @@ def register(ctx):
         if ctx.db.is_premium(uid, now=int(ctx.now())):
             until = ctx.db.premium_until(uid)
             status_text = (
-                "⭐ Premium (sampai "
-                f"{time.strftime('%d %b %Y', time.localtime(until))})")
+                "⭐ Premium (s/d `"
+                + time.strftime("%d %b %Y", time.localtime(until)) + "`)")
+            footer = "Status akun Premium aktif."
         elif ctx.is_admin(uid):
             status_text = "🛠️ Admin"
+            footer = "Gunakan /menu untuk membuka panel admin."
         else:
-            status_text = "Gratis\n\nMales join-join? ayo gabung /premium sekarang"
+            status_text = "Gratis"
+            footer = (
+                "Ingin akses instan tanpa join channel & sponsor? Cek /premium.")
         lines = [
-            "**Masih hidup, tenang.** 🏓",
-            "",
-            f"Telegram: `{tg_ms} ms`",
-            f"Database: `{db_ms:.1f} ms`",
-            f"Nyala sejak: {uptime}",
-            f"Akunmu: {status_text}",
+            "🏓 **Status Layanan**",
+            CARD_SEP,
+            f"▸ Telegram : `{tg_ms} ms`",
+            f"▸ Database : `{db_ms:.1f} ms`",
+            f"▸ Uptime   : {uptime}",
+            f"▸ Akunmu   : {status_text}",
         ]
         if uid == ctx.cfg.owner_id:
             hb_path = pathlib.Path(ctx.workdir) / "heartbeat"
@@ -227,8 +231,9 @@ def register(ctx):
             except (OSError, ValueError):
                 hb_info = "belum ada"
             lines.append(
-                f"Heartbeat: {hb_info} • Album aktif: "
+                f"▸ Heartbeat: {hb_info} · Album aktif: "
                 f"{len(ctx.active_album_tasks)}")
+        lines.extend([CARD_SEP, footer])
         await m.edit("\n".join(lines))
 
     @ctx.on_message(filters.command("cancel") & filters.private)
@@ -237,9 +242,9 @@ def register(ctx):
         if ctx.db.is_banned(msg.from_user.id):
             return
         if ctx.db.clear_pending_passwords(msg.from_user.id):
-            await msg.reply("Oke, batal.")
+            await msg.reply("Sesi password dibatalkan.")
         else:
-            await msg.reply("Nggak ada yang perlu dibatalin.")
+            await msg.reply("Tidak ada sesi aktif yang perlu dibatalkan.")
 
     # -- balasan password (termasuk admin) ----------------------------------------------
     @ctx.on_message(filters.private & filters.text
@@ -263,23 +268,23 @@ def register(ctx):
             if session["expires_at"] < ctx.now():
                 ctx.db.delete_pending_password(user_id, link_id)
                 await msg.reply(
-                    "Sesi password-nya udah habis. Buka lagi link-nya ya.")
+                    "Sesi password sudah habis. Silakan buka ulang link-nya.")
                 return
             link = ctx.db.get_link_by_id(link_id)
             locked_until = ctx.db.password_locked_until(link_id)
             if locked_until > ctx.now():
                 await msg.reply(
-                    "Link ini lagi dikunci gara-gara kebanyakan tebakan. "
-                    f"Coba lagi "
+                    "Link dikunci sementara karena terlalu banyak percobaan. "
+                    "Coba lagi dalam "
                     f"{format_duration(locked_until - int(ctx.now()))}.")
                 return
             if not ctx.limiters["password"].allow(user_id):
                 await msg.reply(
-                    "Kebanyakan percobaan nih. Tunggu beberapa menit dulu.")
+                    "Terlalu banyak percobaan. Tunggu beberapa menit lagi.")
                 return
             if ctx.db.password_guess_count_user(user_id) >= 5:
                 await msg.reply(
-                    "Udah kebanyakan nebak. Istirahat 10 menit dulu.")
+                    "Batas percobaan tercapai. Coba lagi dalam 10 menit.")
                 return
             ok = bool(link and link["password_hash"]) and \
                 await asyncio.to_thread(
@@ -305,9 +310,10 @@ def register(ctx):
                         "brute-force terdistribusi).",
                         key=f"pw-lock:{link_id}")
                     await msg.reply(
-                        "Kebanyakan tebakan salah, link dikunci 30 menit.")
+                        "Terlalu banyak percobaan salah. Link dikunci selama "
+                        "30 menit.")
                 else:
-                    await msg.reply("Password salah. Coba lagi?")
+                    await msg.reply("Password salah. Silakan coba lagi.")
         finally:
             raise StopPropagation
 

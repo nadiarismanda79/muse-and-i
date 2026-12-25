@@ -583,7 +583,7 @@ if HAS_PYROGRAM:
             await app._open_link(msg, db.get_link_by_id(lid), user)
             # Item 10 terkirim, 11 FloodWait -> berhenti, 12 tidak dicoba.
             self.assertEqual([c[2] for c in app.copies], [10])
-            self.assertTrue(any("ngerem" in t for t, _ in msg.replies))
+            self.assertTrue(any("dibatasi Telegram" in t for t, _ in msg.replies))
             # Retry mengirim sisa saja, kuota tidak dipotong lagi.
             await app._open_link(FakeMessage(user),
                                  db.get_link_by_id(lid), user)
@@ -601,7 +601,7 @@ if HAS_PYROGRAM:
             msg = FakeMessage(user)
             await app._open_link(msg, db.get_link_by_id(lid), user)
             self.assertEqual(app.copies, [])
-            self.assertTrue(any("kuotamu aman" in t
+            self.assertTrue(any("kuotamu tetap aman" in t
                                 for t, _ in msg.replies))
             row = db.get_link_by_id(lid)
             self.assertEqual((row["downloads"], row["quota_used"]), (0, 0))
@@ -683,7 +683,7 @@ if HAS_PYROGRAM:
             # Maksimal 5 verifikasi PBKDF2 dari burst 8; sisanya limiter.
             self.assertLessEqual(db.password_guess_count_user(3), 5)
             replies = [t for m in msgs for t, _ in m.replies]
-            self.assertTrue(any("Kebanyakan percobaan" in t
+            self.assertTrue(any("Terlalu banyak percobaan" in t
                                 for t in replies))
 
         async def test_autodelete_floodwait_no_burn(self):

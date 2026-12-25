@@ -14,7 +14,7 @@ from pyrogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
                             InlineQueryResultArticle, InputTextMessageContent,
                             Message)
 
-from ..parsing import CATALOG_PAGE_SIZE, PAGE_SIZE, md_escape
+from ..parsing import CARD_SEP, CATALOG_PAGE_SIZE, PAGE_SIZE, md_escape
 from ..services.delivery import open_link
 
 log = logging.getLogger("muse-and-i")
@@ -38,35 +38,59 @@ def register(ctx):
                    else getattr(getattr(msg, "from_user", None), "id", None))
             if uid is not None and ctx.is_admin(uid):
                 await msg.reply(
-                    "Katalog masih kosong. Admin: buat link publik dengan "
+                    f"📚 **Katalog Konten**\n{CARD_SEP}\n"
+                    "Katalog masih kosong.\n"
+                    f"{CARD_SEP}\n"
+                    "Admin: buat link publik dengan "
                     "`/genlink --public --category Video --tags anime,hd` "
                     "(--public wajib; kategori/tag hanya metadata).")
             else:
                 await msg.reply(
-                    "Katalog masih kosong, belum ada isinya. "
-                    "Mampir lagi nanti ya.")
+                    f"📚 **Katalog Konten**\n{CARD_SEP}\n"
+                    "Belum ada koleksi tersedia saat ini.\n"
+                    f"{CARD_SEP}\n"
+                    "Silakan periksa kembali nanti.")
             return
         total_pages = max(1, (len(cats) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(max(page, 0), total_pages - 1)
         chunk = cats[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
-        buttons = [[InlineKeyboardButton(
-            f"🗂️ {c['name']} ({c['n']})",
-            callback_data=f"cat:{category_key(c['name'] + chr(1) + str(c['general']))}:0")]
-            for c in chunk]
+        buttons: list[list[InlineKeyboardButton]] = []
+        row: list[InlineKeyboardButton] = []
+        for c in chunk:
+            label = f"🗂️ {c['name']} ({c['n']})"
+            btn = InlineKeyboardButton(
+                label,
+                callback_data=(
+                    f"cat:{category_key(c['name'] + chr(1) + str(c['general']))}:0"
+                ))
+            if len(label) <= 18:
+                row.append(btn)
+                if len(row) == 2:
+                    buttons.append(row)
+                    row = []
+            else:
+                if row:
+                    buttons.append(row)
+                    row = []
+                buttons.append([btn])
+        if row:
+            buttons.append(row)
         buttons.append([InlineKeyboardButton("🔥 Terlaris",
                                              callback_data="cat:*:0")])
         nav = []
         if page > 0:
             nav.append(InlineKeyboardButton(
-                "⬅️ Balik", callback_data=f"cats:{page - 1}"))
+                "⬅️ Sebelumnya", callback_data=f"cats:{page - 1}"))
         if page + 1 < total_pages:
             nav.append(InlineKeyboardButton(
-                "Lanjut ➡️", callback_data=f"cats:{page + 1}"))
+                "Berikutnya ➡️", callback_data=f"cats:{page + 1}"))
         if nav:
             buttons.append(nav)
         await msg.reply(
-            f"**Katalog.** Pilih kategori, atau cari langsung pakai "
-            f"`@{await ctx.bot_username()} kata_kunci` di chat mana aja.",
+            f"📚 **Katalog Konten**\n{CARD_SEP}\n"
+            "Pilih kategori di bawah untuk menjelajahi koleksi.\n"
+            f"{CARD_SEP}\n"
+            f"Atau cari cepat dari chat mana pun: `@{await ctx.bot_username()} kata_kunci`",
             reply_markup=InlineKeyboardMarkup(buttons))
 
     @ctx.on_message(filters.command(["catalog", "katalog"]) & filters.private)
@@ -98,7 +122,8 @@ def register(ctx):
             return
         if not ctx.limiters["callback"].allow(query.from_user.id,
                                           action="callback"):
-            await query.message.reply("Pelan-pelan dong, coba lagi sebentar.")
+            await query.message.reply(
+                "Terlalu cepat. Tunggu sebentar lalu coba lagi.")
             return
         parts = query.data.split(":")
         key = parts[1] if len(parts) > 1 else ""
@@ -113,7 +138,7 @@ def register(ctx):
                  if category_key(c["name"] + chr(1) + str(c["general"]))
                  == key), None)
             if match is None:
-                await query.message.reply("Kategorinya nggak ketemu.")
+                await query.message.reply("Kategori tidak ditemukan.")
                 return
             name, general = match["name"], bool(match["general"])
             title = name
@@ -126,22 +151,23 @@ def register(ctx):
                                 offset=page * CATALOG_PAGE_SIZE,
                                 now=int(ctx.now()), general=general)
         if not rows:
-            await query.message.reply("Kategori ini masih kosong.")
+            await query.message.reply("Kategori ini belum memiliki konten.")
             return
         buttons = [[InlineKeyboardButton(
             catalog_title(r), callback_data=f"open:{r['id']}")] for r in rows]
         nav = []
         if page > 0:
             nav.append(InlineKeyboardButton(
-                "⬅️ Balik", callback_data=f"cat:{key}:{page - 1}"))
+                "⬅️ Sebelumnya", callback_data=f"cat:{key}:{page - 1}"))
         if page + 1 < total_pages:
             nav.append(InlineKeyboardButton(
-                "Lanjut ➡️", callback_data=f"cat:{key}:{page + 1}"))
+                "Berikutnya ➡️", callback_data=f"cat:{key}:{page + 1}"))
         if nav:
             buttons.append(nav)
         await query.message.reply(
-            f"**{md_escape(title)}** (hal. {page + 1}/{total_pages}). "
-            "Tap yang kamu mau:",
+            f"🗂️ **{md_escape(title)}** · Hal {page + 1}/{total_pages}\n"
+            f"{CARD_SEP}\n"
+            "Pilih konten yang ingin kamu buka di bawah ini.",
             reply_markup=InlineKeyboardMarkup(buttons))
 
     @ctx.on_callback(filters.regex(r"^open:\d+$"))
@@ -152,7 +178,8 @@ def register(ctx):
             return
         if not ctx.limiters["callback"].allow(query.from_user.id,
                                           action="callback"):
-            await query.message.reply("Pelan-pelan dong, coba lagi sebentar.")
+            await query.message.reply(
+                "Terlalu cepat. Tunggu sebentar lalu coba lagi.")
             return
         link = ctx.db.get_link_by_id(int(query.data[5:]))
         # Basis katalog: authorize menolak link yang tidak public/eligible,
@@ -176,7 +203,7 @@ def register(ctx):
             name = r["label"] or r["alias"] or f"File #{r['id']}"
             start_param = r["alias"] or f"catalog_{r['id']}"
             url = f"https://t.me/{username}?start={start_param}"
-            desc = " • ".join(x for x in [
+            desc = " · ".join(x for x in [
                 r["category"],
                 (f"#{r['tags'].replace(',', ' #')}" if r["tags"] else None),
                 (f"{r['price_stars']} Stars" if r["price_stars"] else "Gratis"),
@@ -186,9 +213,9 @@ def register(ctx):
                 input_message_content=InputTextMessageContent(
                     f"📦 **{md_escape(name)}**\n{md_escape(desc)}\n{url}"),
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("📥 Ambil file", url=url)]])))
+                    InlineKeyboardButton("📥 Buka Konten", url=url)]])))
         await query.answer(results, cache_time=10, is_personal=True,
-                           switch_pm_text="📚 Katalog lengkap",
+                           switch_pm_text="📚 Katalog Lengkap",
                            switch_pm_parameter="catalog")
 
     ctx.handlers["inline_search"] = inline_search

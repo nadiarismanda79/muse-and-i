@@ -42,6 +42,8 @@ class BotContext:
         self.pending_delivery_basis: dict[tuple[int, int], str] = {}
         # Sesi force-sub (Opsi A in-memory, TTL 30 menit): (basis, skip_ads, expires_at).
         self.pending_fsub: dict[tuple[int, int], tuple[str, bool, float]] = {}
+        # Sesi checkout VIP 2 lapis (in-memory, TTL 30 menit): (basis, expires_at).
+        self.pending_checkout: dict[tuple[int, int], tuple[str, float]] = {}
         # Lock per (link, user): klik konkuren tidak boleh mengirim dobel
         # dengan satu potongan kuota (reservasi kedua berstatus resume).
         self.delivery_locks: dict[tuple[int, int], asyncio.Lock] = {}
@@ -67,6 +69,7 @@ class BotContext:
         self.last_prune = [0.0]
         # Diisi build_client/register: hindari circular import
         # delivery <-> payments dan user -> catalog.
+        self.send_link_checkout = None
         self.send_link_invoice = None
         self.fulfill_purchase_row = None
         self.show_catalog = None
@@ -108,8 +111,8 @@ class BotContext:
                     log.exception("handler %s gagal", func.__name__)
                     try:
                         await msg.reply(
-                            "Lagi ada gangguan sebentar. Coba lagi ya, "
-                            "owner udah dikabari.")
+                            "Terjadi gangguan sementara. Silakan coba lagi, "
+                            "tim admin telah diberi tahu.")
                     except Exception:
                         log.exception("gagal membalas pesan error")
                     await self.alarm_owner(
@@ -139,7 +142,7 @@ class BotContext:
                     log.exception("callback %s gagal", func.__name__)
                     try:
                         await query.answer(
-                            "Lagi ada gangguan, coba lagi ya.",
+                            "Terjadi gangguan sementara. Silakan coba lagi.",
                             show_alert=True)
                     except Exception:
                         log.exception("gagal menjawab callback error")
@@ -193,7 +196,7 @@ class BotContext:
     async def rate_ok(self, msg, action: str) -> bool:
         if self.limiters[action].allow(msg.from_user.id, action=action):
             return True
-        await msg.reply("Pelan-pelan dong, coba lagi sebentar.")
+        await msg.reply("Terlalu cepat. Tunggu sebentar lalu coba lagi.")
         return False
 
     async def deep_link(self, token: str) -> str:

@@ -12,6 +12,8 @@ from pyrogram import filters
 from pyrogram.errors import FloodWait, InputUserDeactivated, UserIsBlocked
 from pyrogram.types import Message
 
+from ..parsing import CARD_SEP
+
 
 log = logging.getLogger("muse-and-i")
 
@@ -19,11 +21,13 @@ log = logging.getLogger("muse-and-i")
 async def _report_broadcast_done(ctx, broadcast_id: int) -> None:
     progress = ctx.db.broadcast_progress(broadcast_id)
     info = ctx.db.get_broadcast(broadcast_id)
-    text = (f"✅ Broadcast #{broadcast_id} selesai: "
-            f"{progress['sent']} terkirim, "
-            f"{progress['failed']} gagal"
-            + (f", {progress['cancelled']} dibatalkan."
-               if progress["cancelled"] else "."))
+    text = (
+        f"✅ **Broadcast #{broadcast_id} Selesai**\n"
+        f"{CARD_SEP}\n"
+        f"▸ Terkirim  : `{progress['sent']}`\n"
+        f"▸ Gagal     : `{progress['failed']}`\n"
+        f"▸ Dibatalkan: `{progress['cancelled']}`"
+    )
     try:
         if info and info["progress_chat_id"]:
             await ctx.app.edit_message_text(
@@ -191,11 +195,12 @@ def register(ctx):
             progress_chat_id=progress.chat.id,
             progress_message_id=progress.id)
         await progress.edit(
-            f"📣 Broadcast #{broadcast_id} berjalan ke {len(users)} user. "
-            "Antrean persisten dan dilanjutkan setelah restart "
-            "(at-least-once: crash di tengah kirim bisa membuat "
-            "segelintir user menerima dua kali). Batalkan dengan "
-            f"`/cancelbroadcast {broadcast_id}`. Laporan akhir menyusul.")
+            f"📣 **Broadcast #{broadcast_id} Berjalan**\n"
+            f"{CARD_SEP}\n"
+            f"▸ Target : `{len(users)}` pengguna\n"
+            "▸ Status : Antrean persisten (aman restart)\n"
+            f"{CARD_SEP}\n"
+            f"Batalkan kapan saja: `/cancelbroadcast {broadcast_id}`")
 
     @ctx.on_message(filters.command("cancelbroadcast") & filters.private
                 & ctx.admin_filter, mutating=True)

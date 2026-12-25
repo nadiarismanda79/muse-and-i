@@ -11,7 +11,7 @@ import logging
 from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from ..parsing import access_buttons, is_video, md_escape
+from ..parsing import CARD_SEP, access_buttons, is_video, md_escape
 from ..tokens import format_duration, hash_token, valid_token_format
 from .forcesub import force_sub_ok, force_sub_prompt
 
@@ -32,13 +32,13 @@ async def _deliver_once(ctx, msg, link, user=None,
                                  count_quota=count_quota,
                                  now=int(ctx.now()))
     if status == "quota":
-        await msg.reply("Kuota link ini udah habis.")
+        await msg.reply("Kuota unduh untuk link ini sudah habis.")
         return False
     if status == "expired":
-        await msg.reply("Link-nya udah kedaluwarsa.")
+        await msg.reply("Link ini sudah kedaluwarsa.")
         return False
     if status == "missing":
-        await msg.reply("Link ini udah nggak ada atau dicabut.")
+        await msg.reply("Link ini tidak ditemukan atau sudah dicabut.")
         return False
     items = ctx.db.link_items(link["id"])
     already_sent = ctx.db.delivery_sent_items(link["id"], user.id)
@@ -62,8 +62,8 @@ async def _deliver_once(ctx, msg, link, user=None,
             failed += 1
             stopped = True
             await msg.reply(
-                "Link-nya keburu dicabut pas lagi kirim, sisanya nggak bisa "
-                "dikirim.")
+                "Link dicabut saat pengiriman berlangsung; sisa file tidak "
+                "dapat dikirim.")
             break
         try:
             message = await ctx.app.copy_message(
@@ -110,13 +110,13 @@ async def _deliver_once(ctx, msg, link, user=None,
         if not stopped:
             if flood_wait:
                 await msg.reply(
-                    "Telegram lagi ngerem pengiriman "
+                    "Pengiriman sementara dibatasi Telegram "
                     f"({format_duration(flood_wait)}). Coba lagi nanti, "
-                    "kuotamu aman.")
+                    "kuotamu tetap aman.")
             else:
                 await msg.reply(
-                    "Filenya gagal terkirim. Coba lagi nanti, "
-                    "kuotamu nggak kepotong.")
+                    "File gagal dikirim. Silakan coba lagi nanti — kuotamu "
+                    "tidak terpotong.")
         return False
     complete = failed == 0 and total_sent >= len(items)
     try:
@@ -132,15 +132,15 @@ async def _deliver_once(ctx, msg, link, user=None,
     if not complete and not stopped:
         if flood_wait:
             await msg.reply(
-                f"Telegram lagi ngerem pengiriman "
+                "Pengiriman sementara dibatasi Telegram "
                 f"({format_duration(flood_wait)}). {failed} dari "
-                f"{len(items)} file belum nyampe — buka link-nya lagi nanti "
-                "buat ambil sisanya, kuota nggak kepotong lagi.")
+                f"{len(items)} file belum terkirim — buka ulang link-nya "
+                "nanti untuk mengambil sisanya, kuota tidak terpotong lagi.")
         else:
             await msg.reply(
-                f"{failed} dari {len(items)} file belum nyampe. Buka "
-                "link-nya lagi buat ambil sisanya, kuota nggak kepotong "
-                "lagi.")
+                f"{failed} dari {len(items)} file belum terkirim. Buka "
+                "ulang link-nya untuk mengambil sisanya — kuota tidak "
+                "terpotong lagi.")
         if not flood_wait:
             await ctx.alarm_owner(
                 f"⚠️ Pengiriman parsial link #{link['id']}: {failed} "
@@ -153,8 +153,8 @@ async def _deliver_once(ctx, msg, link, user=None,
         for m in sent} - {0})
     for delete_after in durations:
         await msg.reply(
-            f"Heads up: sebagian file bakal kehapus otomatis dalam "
-            f"{format_duration(delete_after)}. Simpan sekarang ya.")
+            f"Catatan: sebagian file akan terhapus otomatis dalam "
+            f"{format_duration(delete_after)}. Simpan sekarang jika diperlukan.")
     if ctx.cfg.notify_downloads and user.id not in ctx.cfg.admin_ids:
         ctx.notify_counts[link["id"]] = \
             ctx.notify_counts.get(link["id"], 0) + 1
@@ -165,10 +165,10 @@ async def _deliver_once(ctx, msg, link, user=None,
                    else md_escape(user.first_name or str(user.id)))
             name = md_escape(link["label"] or link["alias"]
                              or f"link #{link['id']}")
-            extra = f" ({count}x dalam 10 menit terakhir)" \
+            extra = f" ({count}x / 10 menit)" \
                 if count > 1 else ""
             await ctx.alarm_owner(
-                f"🔔 **{name}** baru diunduh {who}{extra}.")
+                f"🔔 **Unduhan Baru** · **{name}** oleh {who}{extra}.")
     return True
 
 
@@ -281,27 +281,28 @@ async def open_link(ctx, msg, link, user, basis: str = "token",
     if decision == "banned":
         return
     if decision == "not_found":
-        await msg.reply("Link ini udah nggak ada atau dicabut.")
+        await msg.reply("Link ini tidak ditemukan atau sudah dicabut.")
         return
     if decision == "expired":
-        await msg.reply("Link-nya udah kedaluwarsa.")
+        await msg.reply("Link ini sudah kedaluwarsa.")
         return
     if decision == "bound":
-        await msg.reply("Link ini khusus buat pembelinya.")
+        await msg.reply("Link pribadi ini hanya dapat dibuka oleh pemiliknya.")
         return
     if decision == "quota":
-        await msg.reply("Kuota link ini udah habis.")
+        await msg.reply("Kuota unduh untuk link ini sudah habis.")
         return
     if decision == "invoice":
         if ctx.limiters["invoice"].allow(user.id, action="invoice"):
-            await ctx.send_link_invoice(msg, link)
+            ctx.pending_checkout[(user.id, link["id"])] = (
+                basis, ctx.now() + 1800)
+            await ctx.send_link_checkout(msg, link)
         else:
-            await msg.reply("Pelan-pelan dong, coba lagi sebentar.")
+            await msg.reply("Terlalu cepat. Tunggu sebentar lalu coba lagi.")
         return
     if decision == "pending_purchase":
         purchase = ctx.db.pending_purchase(user.id, link["id"])
-        await msg.reply("Pembayaran sebelumnya masih diproses, "
-                        "aku lanjutin sekarang…")
+        await msg.reply("Pembayaran sebelumnya sedang dilanjutkan…")
         if purchase is not None:
             await ctx.fulfill_purchase_row(msg, purchase)
         return
@@ -314,14 +315,18 @@ async def open_link(ctx, msg, link, user, basis: str = "token",
     if decision == "password_locked":
         until = ctx.db.password_locked_until(link["id"])
         await msg.reply(
-            "Link ini lagi dikunci gara-gara kebanyakan tebakan. "
-            f"Coba lagi {format_duration(max(0, until - int(ctx.now())))}.")
+            "Link dikunci sementara karena terlalu banyak percobaan. "
+            f"Coba lagi dalam {format_duration(max(0, until - int(ctx.now())))}.")
         return
     if decision == "password":
         ctx.db.set_pending_password(user.id, link["id"], basis,
                                 int(ctx.now()) + 600, now=int(ctx.now()))
-        await msg.reply("🔐 Link ini digembok. Kirim password-nya di sini, "
-                        "atau /cancel kalau nggak jadi.")
+        await msg.reply(
+            f"🔐 **Konten Dilindungi Password**\n"
+            f"{CARD_SEP}\n"
+            "Kirim password untuk link ini langsung di chat.\n"
+            f"{CARD_SEP}\n"
+            "Ketik /cancel jika ingin membatalkan.")
         return
     await gate_or_deliver(ctx, msg, link, user=user, skip_ads=skip_ads,
                           count_quota=count_quota, basis=basis)
@@ -336,8 +341,11 @@ async def gate_or_deliver(ctx, msg, link, user=None, skip_ads=False,
         ctx.pending_delivery_at[(user.id, link["id"])] = ctx.now() + 600
         ctx.pending_delivery_basis[(user.id, link["id"])] = basis
         await msg.reply(
-            "Udah siap? Tap Tombol Buka Konten buat ambil/nonton filenya.\n\n"
-            "Klik Sponsor biar layanan ini tetap aktif dan gratis!",
+            f"**Konten Siap Dibuka**\n"
+            f"{CARD_SEP}\n"
+            "Tap tombol **Buka Konten** di bawah untuk menerima file.\n"
+            f"{CARD_SEP}\n"
+            "Klik Sponsor untuk membantu layanan ini tetap aktif dan gratis.",
             reply_markup=InlineKeyboardMarkup(
                 access_buttons(ctx.cfg, link["id"])))
         return
@@ -353,6 +361,6 @@ async def handle_token(ctx, msg, token: str) -> None:
     if not link:
         link = ctx.db.get_link_by_alias(token)
     if not link and not valid_token_format(token):
-        await msg.reply("Link-nya kayaknya salah ketik.")
+        await msg.reply("Format link tidak valid. Periksa kembali link-nya.")
         return
     await open_link(ctx, msg, link, msg.from_user, basis="token")

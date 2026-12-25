@@ -21,7 +21,8 @@ from .handlers import catalog as catalog_handlers
 from .handlers import links as links_handlers
 from .handlers import user as user_handlers
 from .parsing import (ADMIN_COMMANDS, ADMIN_HELP_TEXT, ALL_COMMANDS,
-                      HELP_TEXT, USER_HELP_TEXT, access_buttons,
+                      CARD_SEP, HELP_TEXT, USER_HELP_TEXT, access_buttons,
+                      format_recent_links, format_search_results, format_stats,
                       help_text_for, is_video, md_escape, media_info,
                       parse_options, split_command_args)
 from .services import delivery, payments
@@ -65,6 +66,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                      filters.user(list(cfg.admin_ids)))
     # Referensi silang lewat ctx: delivery tidak mengimpor payments
     # (payments mengimpor open_link dari delivery).
+    ctx.send_link_checkout = partial(payments.send_link_checkout, ctx)
     ctx.send_link_invoice = partial(payments.send_link_invoice, ctx)
     ctx.fulfill_purchase_row = partial(payments.fulfill_purchase_row, ctx)
     app._db = db
