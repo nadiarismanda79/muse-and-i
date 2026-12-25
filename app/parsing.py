@@ -25,7 +25,8 @@ CARD_SEP = "────────────────────"
 ALLTIME_ALIASES = {"alltime", "lifetime", "forever", "selamanya"}
 
 
-RESERVED_ALIASES = {"catalog", "katalog", "premium", "vip"}
+RESERVED_ALIASES = {"catalog", "katalog", "premium", "vip",
+                    "koleksi", "riwayat"}
 
 
 PAGE_SIZE = 20
@@ -51,7 +52,8 @@ ADMIN_COMMANDS = [
 
 
 ALL_COMMANDS = ["start", "help", "ping", "premium", "vip", "stars", "donate",
-                "tanya", "catalog", "katalog", "cancel", *ADMIN_COMMANDS]
+                "tanya", "catalog", "katalog", "koleksi", "riwayat",
+                "clean", "cancel", *ADMIN_COMMANDS]
 
 
 def parse_plans_spec(raw: str, allow_alltime: bool = True
@@ -528,12 +530,14 @@ def build_stats_rich(stats: dict, sales: dict | None, uptime_seconds: int,
 def build_user_help_rich(bot_username: str, paid_perk: str) -> str:
     rows = [
         [RawHTML("<code>/catalog</code>"), "Jelajahi koleksi per kategori & terlaris"],
+        [RawHTML("<code>/koleksi</code>"), "Riwayat konten & pembelian saya (bisa cari)"],
         [RawHTML("<code>/vip</code>"), "Daftar & akses channel private VIP"],
         [RawHTML("<code>/premium</code>"), f"Akses tanpa batas{paid_perk}"],
         [RawHTML("<code>/stars</code>"), "Panduan isi Telegram Stars & berlangganan"],
         [RawHTML("<code>/donate</code>"), "Dukung operasional server bot"],
         [RawHTML("<code>/tanya</code>"), "Tanya bantuan AI seputar bot & langganan"],
         [RawHTML(f"<code>@{esc(bot_username)} kata</code>"), "Cari cepat dari chat mana pun"],
+        [RawHTML("<code>/clean</code>"), "Bersihkan layar chat bot"],
         [RawHTML("<code>/ping</code>"), "Cek status dan latensi bot"],
         [RawHTML("<code>/cancel</code>"), "Batalkan input password atau sesi bantuan"],
     ]
@@ -583,13 +587,14 @@ USER_HELP_TEXT = f"""**Panduan Singkat**
 {CARD_SEP}
 Buka Konten : Klik link yang dibagikan, ikuti verifikasi, file langsung dikirim.
 Katalog     : Ketik /catalog untuk melihat koleksi & daftar terlaris.
+Koleksi     : Ketik /koleksi untuk riwayat konten & pembelian saya.
 Channel VIP : Ketik /vip untuk melihat & mengakses channel private VIP.
 Premium     : Ketik /premium (30 hari atau Alltime via Stars){{paid_perk}}.
 Isi Stars   : Ketik /stars untuk panduan beli/isi saldo Telegram Stars.
 Donasi      : Ketik /donate untuk mendukung operasional server bot.
 Bantuan AI  : Ketik /tanya untuk tanya seputar bot & cara berlangganan.
 Cari Cepat  : Ketik `@bot kata_kunci` di chat mana pun.
-Lainnya     : /ping (cek status) · /cancel (batal input password/bantuan).
+Lainnya     : /clean (bersihkan layar) · /ping (cek status) · /cancel (batal input).
 {CARD_SEP}
 Gunakan tombol di bawah untuk akses cepat."""
 

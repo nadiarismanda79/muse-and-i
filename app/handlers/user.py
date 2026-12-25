@@ -28,23 +28,26 @@ log = logging.getLogger("muse-and-i")
 
 def register(ctx):
     async def show_start_menu(msg, user, *, edit: bool = False) -> None:
-        row3 = (
-            [RichButton("Tanya Bantuan", callback_data="cs_start"),
-             RichButton("Donasi", callback_data="donate_menu")]
-            if ctx.cfg.openrouter_api_key
-            else [RichButton("Donasi", callback_data="donate_menu"),
-                  RichButton("Cara Pakai", callback_data="help")]
-        )
         buttons = [
             [RichButton("Lihat Katalog", callback_data="open_catalog",
                         style="primary"),
-             RichButton("Channel VIP", callback_data="vip_menu")],
-            [RichButton("Paket Premium", callback_data="buy_premium"),
-             RichButton("Cara Beli Stars", callback_data="stars_guide")],
-            row3,
+             RichButton("Koleksi Saya", callback_data="history:opened:0")],
+            [RichButton("Channel VIP", callback_data="vip_menu"),
+             RichButton("Paket Premium", callback_data="buy_premium")],
+            [RichButton("Cara Beli Stars", callback_data="stars_guide"),
+             RichButton("Donasi", callback_data="donate_menu")],
         ]
         if ctx.cfg.openrouter_api_key:
+            buttons.append([
+                RichButton("Tanya Bantuan", callback_data="cs_start"),
+                RichButton("Bersihkan Layar", callback_data="clean_chat"),
+            ])
             buttons.append([RichButton("Cara Pakai", callback_data="help")])
+        else:
+            buttons.append([
+                RichButton("Cara Pakai", callback_data="help"),
+                RichButton("Bersihkan Layar", callback_data="clean_chat"),
+            ])
         if ctx.cfg.start_message_custom:
             fallback = ctx.cfg.start_message.replace(
                 "{first_name}", user_mention(user))
@@ -72,6 +75,8 @@ def register(ctx):
         await ctx.ui.send_rich(
             msg, html_doc, fallback, buttons=buttons, edit=edit)
 
+    ctx.show_start_menu = show_start_menu
+
     async def send_help_screen(msg, user_id: int, *, edit: bool = False):
         username = await ctx.bot_username()
         if ctx.is_admin(user_id):
@@ -93,6 +98,8 @@ def register(ctx):
                                style="primary")]]
         await ctx.ui.send_rich(
             msg, html_doc, fallback, buttons=buttons, edit=edit)
+
+    ctx.show_start_menu = show_start_menu
 
     # -- perintah user ------------------------------------------------------------
     @ctx.on_message(filters.command("start") & filters.private,
@@ -233,6 +240,10 @@ def register(ctx):
                 "Panel sudah berakhir. Silakan buka ulang link-nya.")
             return
         ctx.pending_delivery.discard(key)
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
         link = ctx.db.get_link_by_id(link_id)
         # Panel hanya terbit setelah gerbang awal lolos; basis akses
         # dipertahankan (panel katalog gagal bila link di-unpublish)

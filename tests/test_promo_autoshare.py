@@ -63,7 +63,7 @@ class PromoSchemaAndConfigTest(unittest.TestCase):
             ver = db2._one(
                 "SELECT value FROM meta WHERE key='schema_version'")[0]
             self.assertEqual(int(ver), SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
             cols = {r[1] for r in db2.conn.execute("PRAGMA table_info(links)")}
             self.assertIn("cover_source", cols)
 

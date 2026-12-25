@@ -226,7 +226,11 @@ if HAS_PYROGRAM:
         async def delete_messages(self, chat_id, message_id):
             if self.delete_error is not None:
                 raise self.delete_error
-            self.deleted.append((chat_id, message_id))
+            if isinstance(message_id, (list, tuple)):
+                for mid in message_id:
+                    self.deleted.append((chat_id, mid))
+            else:
+                self.deleted.append((chat_id, message_id))
 
         async def edit_message_text(self, chat_id, message_id, text):
             self.sent.append((chat_id, text))
@@ -245,6 +249,8 @@ if HAS_PYROGRAM:
     def make_app(clock=None, **cfg_overrides):
         tmp = tempfile.mkdtemp()
         cfg_overrides.setdefault("link_preview_mode", "none")
+        cfg_overrides.setdefault("idle_clean_minutes", 0)
+        cfg_overrides.setdefault("single_active_panel", False)
         cfg = Config(
             api_id=1, api_hash="x", bot_token="1:x", owner_id=1,
             db_channel=-1001, admins=[2],

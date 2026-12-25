@@ -40,7 +40,7 @@ class SupportUnitTest(unittest.TestCase):
             ver = db2._one(
                 "SELECT value FROM meta WHERE key='schema_version'")[0]
             self.assertEqual(int(ver), SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
             allowed, rem = db2.cs_consume_daily(10, "2026-12-25", 2)
             self.assertEqual((allowed, rem), (True, 1))
             allowed2, rem2 = db2.cs_consume_daily(10, "2026-12-25", 2)

@@ -155,7 +155,8 @@ def register(ctx):
                 summary_html = esc(
                     text.replace("**", "").replace("`", ""))
                 await ctx.ui.send_styled(
-                    msg, summary_html, text, buttons=summary_buttons)
+                    msg, summary_html, text, buttons=summary_buttons,
+                    track="none")
             else:
                 await msg.reply(text,
                                 reply_markup=to_pyro_markup(summary_buttons))

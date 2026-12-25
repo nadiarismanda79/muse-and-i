@@ -13,6 +13,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..parsing import CARD_SEP, access_rich_buttons, is_video, md_escape
 from ..tokens import format_duration, hash_token, valid_token_format
+from .clean_chat import track_message
 from .forcesub import force_sub_ok, force_sub_prompt
 
 log = logging.getLogger("muse-and-i")
@@ -92,6 +93,7 @@ async def _deliver_once(ctx, msg, link, user=None,
         ctx.db.mark_delivery_item(link["id"], user.id,
                               item["message_id"], "sent",
                               now=int(ctx.now()))
+        track_message(ctx, message.chat.id, message.id, kind="content")
         delete_after = (ctx.cfg.video_auto_delete_seconds
                         if is_video(message)
                         else ctx.cfg.auto_delete_seconds)
@@ -161,7 +163,7 @@ async def _deliver_once(ctx, msg, link, user=None,
         if ctx.now() - ctx.notify_last.get(link["id"], 0) >= 600:
             count = ctx.notify_counts.pop(link["id"])
             ctx.notify_last[link["id"]] = ctx.now()
-            who = (f"@{md_escape(user.username)}" if user.username
+            who = (f"@{user.username}" if user.username
                    else md_escape(user.first_name or str(user.id)))
             name = md_escape(link["label"] or link["alias"]
                              or f"link #{link['id']}")
@@ -321,12 +323,14 @@ async def open_link(ctx, msg, link, user, basis: str = "token",
     if decision == "password":
         ctx.db.set_pending_password(user.id, link["id"], basis,
                                 int(ctx.now()) + 600, now=int(ctx.now()))
-        await msg.reply(
+        pm = await msg.reply(
             f"🔐 **Konten Dilindungi Password**\n"
             f"{CARD_SEP}\n"
             "Kirim password untuk link ini langsung di chat.\n"
             f"{CARD_SEP}\n"
             "Ketik /cancel jika ingin membatalkan.")
+        track_message(ctx, getattr(getattr(pm, "chat", None), "id", None),
+                      getattr(pm, "id", None), kind="transient")
         return
     await gate_or_deliver(ctx, msg, link, user=user, skip_ads=skip_ads,
                           count_quota=count_quota, basis=basis)
@@ -353,7 +357,8 @@ async def gate_or_deliver(ctx, msg, link, user=None, skip_ads=False,
             "Tap tombol <b>Buka Konten</b> di bawah untuk menerima file.\n"
             f"{CARD_SEP}\n"
             "Klik Sponsor untuk membantu layanan ini tetap aktif dan gratis.")
-        await ctx.ui.send_styled(msg, html_txt, fallback, buttons=buttons)
+        await ctx.ui.send_styled(
+            msg, html_txt, fallback, buttons=buttons, track="transient")
         return
     await deliver(ctx, msg, link, user=user, count_quota=count_quota)
 

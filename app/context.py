@@ -89,6 +89,12 @@ class BotContext:
         self.show_vip_menu = None
         self.show_viplist = None
         self.show_premium_plans = None
+        self.show_start_menu = None
+        self.show_history_menu = None
+
+    @property
+    def log_target_id(self) -> int:
+        return int(self.cfg.log_channel or self.cfg.owner_id)
 
     # -- pembungkus handler: tidak ada kegagalan senyap -------------------
     async def alarm_owner(self, text: str, key: str | None = None,
@@ -98,9 +104,19 @@ class BotContext:
             if self.now() - last < throttle_seconds:
                 return
             self.warned_at[key] = self.now()
+        target = self.log_target_id
         try:
-            await self.app.send_message(self.cfg.owner_id, text)
+            await self.app.send_message(target, text)
         except Exception:
+            if self.cfg.log_channel and target != self.cfg.owner_id:
+                log.warning(
+                    "gagal mengirim log ke LOG_CHANNEL %s, fallback ke owner",
+                    self.cfg.log_channel)
+                try:
+                    await self.app.send_message(self.cfg.owner_id, text)
+                    return
+                except Exception:
+                    pass
             log.exception("gagal mengirim alarm ke owner")
 
     def on_message(self, filter_, group=0, mutating=False):
@@ -175,6 +191,8 @@ class BotContext:
             self.db.upsert_user(user.id, getattr(user, "username", None),
                            getattr(user, "first_name", None),
                            started=started)
+            from .services.clean_chat import bump_idle_timer
+            bump_idle_timer(self, user.id)
 
     def can_manage_link(self, user_id: int, link) -> bool:
         """Owner bebas; admin non-owner hanya link buatannya sendiri."""

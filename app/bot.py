@@ -18,6 +18,7 @@ from .context import BotContext
 from .db import DB
 from .handlers import admin as admin_handlers
 from .handlers import catalog as catalog_handlers
+from .handlers import history as history_handlers
 from .handlers import links as links_handlers
 from .handlers import promo as promo_handlers
 from .handlers import support as support_handlers
@@ -29,7 +30,7 @@ from .parsing import (ADMIN_COMMANDS, ADMIN_HELP_TEXT, ALL_COMMANDS,
                       help_text_for, is_video, md_escape, media_info,
                       parse_options, split_command_args)
 from .rich_ui import RichUI
-from .services import delivery, payments
+from .services import clean_chat, delivery, payments
 from .services import vip as vip_service
 from .services.forcesub import force_sub_ok
 from .workers import broadcast as broadcast_worker_module
@@ -70,6 +71,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     ui = RichUI(cfg.bot_token, enabled=(client_factory is None))
     ctx = BotContext(app, cfg, db, now, workdir,
                      filters.user(list(cfg.admin_ids)), ui=ui)
+    ui.on_sent = partial(clean_chat.on_ui_message_sent, ctx)
     app._ui = ui
     app._ctx = ctx
     # Referensi silang lewat ctx: delivery tidak mengimpor payments
@@ -93,6 +95,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     user_handlers.register(ctx)
     support_handlers.register(ctx)
     promo_handlers.register(ctx)
+    history_handlers.register(ctx)
     broadcast_worker_module.register(ctx)
     links_handlers.register(ctx)
     app._cleanup_loop = partial(maintenance.cleanup_loop, ctx)

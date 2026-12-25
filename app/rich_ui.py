@@ -220,11 +220,26 @@ def _extract_photo_file_id(res: dict | None) -> str | None:
 class RichUI:
     """Wrapper Bot API HTTPS untuk Rich Tables + Colored Buttons + Edit."""
 
-    def __init__(self, bot_token: str, enabled: bool = True, http_post=None):
+    def __init__(self, bot_token: str, enabled: bool = True, http_post=None,
+                 on_sent=None):
         self.bot_token = bot_token
         self.enabled = enabled
         self.http_post = http_post
+        self.on_sent = on_sent
         self.recorded: list[dict] = []
+
+    async def _notify_sent(self, chat_id: int | None, handle, *,
+                           edit: bool, track: str) -> None:
+        if self.on_sent is None or track == "none":
+            return
+        mid = getattr(handle, "id", None)
+        hchat = getattr(getattr(handle, "chat", None), "id", None) or chat_id
+        if not hchat or not mid:
+            return
+        try:
+            await self.on_sent(int(hchat), int(mid), edit=edit, track=track)
+        except Exception:
+            log.exception("hook on_sent gagal untuk %s/%s", hchat, mid)
 
     def _record(self, kind: str, edit: bool, content: str,
                 buttons: list[list[RichButton]] | None):
@@ -364,7 +379,7 @@ class RichUI:
 
     async def send_rich(self, msg, html_body: str, fallback_text: str,
                         buttons: list[list[RichButton]] | None = None,
-                        *, edit: bool = False):
+                        *, edit: bool = False, track: str = "panel"):
         """Kirim atau edit pesan sebagai Rich Table (Bot API 10.1+),
         dengan fallback berjenjang ke sendMessage(HTML) lalu Pyrofork."""
         self._record("rich", edit, html_body, buttons)
@@ -384,7 +399,9 @@ class RichUI:
                     payload["reply_markup"] = api_markup
                 res = await self._api_call("editMessageText", payload)
                 if res is not None:
-                    return _msg_handle(chat_id, msg_id, msg)
+                    handle = _msg_handle(chat_id, msg_id, msg)
+                    await self._notify_sent(chat_id, handle, edit=True, track=track)
+                    return handle
             payload = {
                 "chat_id": chat_id,
                 "rich_message": {"html": html_body},
@@ -394,18 +411,24 @@ class RichUI:
             res = await self._api_call("sendRichMessage", payload)
             if res is not None:
                 mid = (res.get("result") or {}).get("message_id", msg_id or 0)
-                return _msg_handle(chat_id, mid, msg)
+                handle = _msg_handle(chat_id, mid, msg)
+                await self._notify_sent(chat_id, handle, edit=False, track=track)
+                return handle
 
         if edit:
             try:
-                return await msg.edit(fallback_text, reply_markup=pyro_markup)
+                handle = await msg.edit(fallback_text, reply_markup=pyro_markup)
+                await self._notify_sent(chat_id, handle, edit=True, track=track)
+                return handle
             except Exception:
                 pass
-        return await msg.reply(fallback_text, reply_markup=pyro_markup)
+        handle = await msg.reply(fallback_text, reply_markup=pyro_markup)
+        await self._notify_sent(chat_id, handle, edit=False, track=track)
+        return handle
 
     async def send_styled(self, msg, html_text: str, fallback_text: str,
                           buttons: list[list[RichButton]] | None = None,
-                          *, edit: bool = False):
+                          *, edit: bool = False, track: str = "panel"):
         """Kirim atau edit pesan teks HTML dengan tombol berwarna (Bot API 9.4+),
         fallback ke Pyrofork bila endpoint gagal."""
         self._record("styled", edit, html_text, buttons)
@@ -426,7 +449,9 @@ class RichUI:
                     payload["reply_markup"] = api_markup
                 res = await self._api_call("editMessageText", payload)
                 if res is not None:
-                    return _msg_handle(chat_id, msg_id, msg)
+                    handle = _msg_handle(chat_id, msg_id, msg)
+                    await self._notify_sent(chat_id, handle, edit=True, track=track)
+                    return handle
             payload = {
                 "chat_id": chat_id,
                 "text": html_text,
@@ -437,14 +462,20 @@ class RichUI:
             res = await self._api_call("sendMessage", payload)
             if res is not None:
                 mid = (res.get("result") or {}).get("message_id", msg_id or 0)
-                return _msg_handle(chat_id, mid, msg)
+                handle = _msg_handle(chat_id, mid, msg)
+                await self._notify_sent(chat_id, handle, edit=False, track=track)
+                return handle
 
         if edit:
             try:
-                return await msg.edit(fallback_text, reply_markup=pyro_markup)
+                handle = await msg.edit(fallback_text, reply_markup=pyro_markup)
+                await self._notify_sent(chat_id, handle, edit=True, track=track)
+                return handle
             except Exception:
                 pass
-        return await msg.reply(fallback_text, reply_markup=pyro_markup)
+        handle = await msg.reply(fallback_text, reply_markup=pyro_markup)
+        await self._notify_sent(chat_id, handle, edit=False, track=track)
+        return handle
 
     async def push_rich(self, app, chat_id: int, html_body: str,
                         fallback_text: str,

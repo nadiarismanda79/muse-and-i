@@ -510,7 +510,7 @@ async def fulfill_purchase_row(ctx, msg, purchase) -> None:
         ctx.db.set_purchase_status(purchase["charge_id"], "pending")
         purchase = ctx.db.get_purchase(purchase["charge_id"])
     parsed = parse_payload(ctx, purchase["payload"] or "")
-    buyer = f"@{md_escape(user.username)}" if user.username else f"`{user.id}`"
+    buyer = f"@{user.username}" if user.username else f"`{user.id}`"
 
     if parsed[0] == "donate":
         created = ctx.db.fulfill_donation(purchase["charge_id"], user.id)

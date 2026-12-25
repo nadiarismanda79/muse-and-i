@@ -2,15 +2,15 @@
 
 Skema berversi (tabel meta); database lama dimigrasi di tempat saat
 start, dan migrasi pengubah perilaku hanya jalan saat naik versi.
-SCHEMA_VERSION v8 menambahkan cover_source pada links, tabel promo_images,
-dan share_logs untuk auto-share channel serta cover promo kustom.
+SCHEMA_VERSION v9 menambahkan tabel chat_messages untuk Clean App Mode
+(single active panel, sliding idle auto-clean, /clean) dan index riwayat.
 """
 from __future__ import annotations
 
 
 # Batas hidup retry pengiriman parsial: lewat ini reservasi partial
 # dianggap selesai (pembeli boleh beli ulang, baris dibersihkan prune).
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 PARTIAL_DELIVERY_TTL_SECONDS = 7 * 86400
 
@@ -128,6 +128,13 @@ CREATE TABLE IF NOT EXISTS share_logs(
   shared_by INTEGER NOT NULL,
   shared_at INTEGER NOT NULL,
   PRIMARY KEY(link_id, channel_id));
+CREATE TABLE IF NOT EXISTS chat_messages(
+  chat_id INTEGER NOT NULL,
+  message_id INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'panel',
+  created_at INTEGER NOT NULL,
+  delete_at INTEGER,
+  PRIMARY KEY(chat_id, message_id));
 """
 
 # Kolom yang mungkin belum ada di database lama: (tabel, kolom, definisi)
@@ -192,6 +199,12 @@ CREATE INDEX IF NOT EXISTS idx_purchases_vip
   ON purchases(user_id, vip_channel_id, status);
 CREATE INDEX IF NOT EXISTS idx_promo_images_cat
   ON promo_images(active, category);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_due
+  ON chat_messages(delete_at);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_kind
+  ON chat_messages(chat_id, kind);
+CREATE INDEX IF NOT EXISTS idx_events_user_at
+  ON events(user_id, at);
 """
 
 

@@ -208,4 +208,5 @@ async def force_sub_prompt(ctx, msg, missing: list[int],
         "{first_name}", html_mention(who)).replace(
         "**Akses Terkunci**", "<b>Akses Terkunci</b>").replace(
         "**Saya Sudah Join**", "<b>Saya Sudah Join</b>")
-    await ctx.ui.send_styled(msg, html_txt, text, buttons=buttons)
+    await ctx.ui.send_styled(
+        msg, html_txt, text, buttons=buttons, track="transient")

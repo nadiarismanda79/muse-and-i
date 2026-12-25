@@ -32,6 +32,7 @@ KNOWN_ENV_VARS = {
     "AUTO_SHARE_ALLOW_ADMINS", "AUTO_SHARE_SKIP_PASSWORD",
     "AUTO_SHARE_DEFAULT_CAPTION", "AUTO_SHARE_PROMO_FOOTER",
     "LINK_PREVIEW_MODE", "PROMO_IMAGES_DIR", "PROMO_IMAGE_URLS",
+    "IDLE_CLEAN_MINUTES", "SINGLE_ACTIVE_PANEL", "LOG_CHANNEL",
     "DATABASE_PATH", "EVENTS_RETENTION_DAYS", "START_MESSAGE",
     "FORCE_SUB_MESSAGE",
 }
@@ -47,6 +48,7 @@ KNOWN_ENV_PREFIXES = (
     "DEFAULT_LINK_", "EXPIRY_", "EVENTS_", "NOTIFY_", "QR_",
     "PROTECT_", "DONATE_", "OPENROUTER_", "CS_",
     "AUTO_SHARE_", "LINK_PREVIEW_", "PROMO_",
+    "IDLE_CLEAN_", "SINGLE_ACTIVE_", "LOG_",
 )
 _BOT_TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
 _API_HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -282,6 +284,10 @@ class Config:
     link_preview_mode: str = "promo"  # promo | qr | none
     promo_images_dir: str = "images"
     promo_image_urls: list[str] = field(default_factory=list)
+    # Clean App Mode & Log Channel
+    idle_clean_minutes: int = 60  # 0 = mati; 5..2760 menit (maks 46 jam)
+    single_active_panel: bool = True
+    log_channel: int | None = None
     start_message_custom: bool = False
 
     @property
@@ -548,6 +554,25 @@ class Config:
             "PROMO_IMAGE_URLS", os.getenv("PROMO_IMAGE_URLS", ""),
             promo_image=True)
 
+        idle_clean_minutes = _int("IDLE_CLEAN_MINUTES", "60", 0, 2760)
+        if 0 < idle_clean_minutes < 5:
+            _fail("IDLE_CLEAN_MINUTES",
+                  "harus 0 (mati) atau antara 5 dan 2760 menit "
+                  "(maks 46 jam sesuai batas 48 jam Telegram)")
+        single_active_panel = _bool(
+            "SINGLE_ACTIVE_PANEL", os.getenv("SINGLE_ACTIVE_PANEL"), True)
+        log_channel_raw = os.getenv("LOG_CHANNEL", "").strip()
+        log_channel: int | None = None
+        if log_channel_raw:
+            if not _CHANNEL_ID_RE.match(log_channel_raw):
+                _fail("LOG_CHANNEL",
+                      f"harus ID channel bentuk -100..., bukan {log_channel_raw!r}")
+            log_channel = int(log_channel_raw)
+            if log_channel == db_channel:
+                _fail("LOG_CHANNEL",
+                      "tidak boleh sama dengan DB_CHANNEL — gudang file "
+                      "tidak boleh dicampur dengan log operasional.")
+
         return cls(
             api_id=_int("API_ID", "0", 1, 2**63 - 1),
             api_hash=os.environ["API_HASH"].strip(),
@@ -619,5 +644,8 @@ class Config:
             link_preview_mode=link_preview_mode,
             promo_images_dir=promo_images_dir,
             promo_image_urls=promo_image_urls,
+            idle_clean_minutes=idle_clean_minutes,
+            single_active_panel=single_active_panel,
+            log_channel=log_channel,
             start_message_custom=start_message_custom,
         )

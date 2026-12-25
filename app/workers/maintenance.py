@@ -15,6 +15,7 @@ from pyrogram.errors import FloodWait
 from .. import __version__
 from ..parsing import CARD_SEP, PERMANENT_DELETE_ERRORS, md_escape
 from ..tokens import format_duration, hash_token, new_token
+from ..services.clean_chat import process_idle_clean_once
 from ..services.forcesub import required_now
 from ..services.payments import parse_payload, verify_purchase
 from ..services.vip import process_vip_maintenance
@@ -184,6 +185,7 @@ async def process_cleanup_once(ctx) -> None:
             f"{purchase['user_id']} (charge "
             f"`{purchase['charge_id']}`).")
     await process_vip_maintenance(ctx)
+    await process_idle_clean_once(ctx)
     for bid in ctx.db.broadcasts_ready_to_finish():
         if ctx.db.finish_broadcast_if_done(bid, now=int(ctx.now())):
             await _report_broadcast_done(ctx, bid)
@@ -348,6 +350,29 @@ async def preflight(ctx) -> None:
             raise RuntimeError(
                 "Konfigurasi AUTO_SHARE_CHANNELS bermasalah: "
                 + "; ".join(share_problems))
+    if ctx.cfg.log_channel:
+        try:
+            lchat = await ctx.app.get_chat(ctx.cfg.log_channel)
+            if getattr(lchat, "type", None) != ChatType.CHANNEL:
+                raise RuntimeError(
+                    f"LOG_CHANNEL {ctx.cfg.log_channel} bukan channel.")
+            lmember = await ctx.app.get_chat_member(ctx.cfg.log_channel, me.id)
+            if lmember.status not in (ChatMemberStatus.ADMINISTRATOR,
+                                      ChatMemberStatus.OWNER):
+                raise RuntimeError(
+                    f"Bot bukan admin di LOG_CHANNEL {ctx.cfg.log_channel}.")
+            lprivs = getattr(lmember, "privileges", None)
+            if lprivs is not None \
+                    and getattr(lprivs, "can_post_messages", True) is False:
+                raise RuntimeError(
+                    f"Bot tidak punya izin Post Messages di LOG_CHANNEL "
+                    f"{ctx.cfg.log_channel}.")
+        except RuntimeError:
+            raise
+        except Exception as e:
+            raise RuntimeError(
+                f"LOG_CHANNEL {ctx.cfg.log_channel} tidak bisa diakses: {e}."
+            ) from e
     await _sync_bot_commands(ctx)
     touch_heartbeat(ctx)
     auto_share_info = (
@@ -355,12 +380,16 @@ async def preflight(ctx) -> None:
         f"({len(ctx.cfg.auto_share_channels)} channel)"
         if ctx.cfg.auto_share_channels else ""
     )
+    idle_info = (
+        f", idle-clean {ctx.cfg.idle_clean_minutes}m"
+        if ctx.cfg.idle_clean_minutes > 0 else ""
+    )
     log.info(
         "Preflight OK: @%s, DB %s, force-sub %s (%s channel), "
-        "premium %s Stars/%s hari%s",
+        "premium %s Stars/%s hari%s%s",
         me.username, ctx.cfg.database_path, ctx.cfg.force_sub_mode,
         len(required_now(ctx)), ctx.cfg.premium_price_stars,
-        ctx.cfg.premium_days, auto_share_info)
+        ctx.cfg.premium_days, auto_share_info, idle_info)
     online_lines = [
         f"✅ **Bot @{me.username} Online** · v{__version__}",
         CARD_SEP,
@@ -372,12 +401,11 @@ async def preflight(ctx) -> None:
             f"▸ Auto-Share: `{ctx.cfg.auto_share_trigger}` · "
             f"`{ctx.cfg.auto_share_strategy}` "
             f"({len(ctx.cfg.auto_share_channels)} channel)")
-    try:
-        await ctx.app.send_message(
-            ctx.cfg.owner_id, "\n".join(online_lines))
-    except Exception:
-        log.warning("tidak bisa mengirim pesan online ke owner "
-                    "(owner belum pernah /start ke bot?)")
+    if ctx.cfg.idle_clean_minutes > 0:
+        online_lines.append(
+            f"▸ Clean Mode: `{ctx.cfg.idle_clean_minutes} menit` idle · "
+            f"single-panel `{'on' if ctx.cfg.single_active_panel else 'off'}`")
+    await ctx.alarm_owner("\n".join(online_lines))
 
 
 async def _sync_bot_commands(ctx) -> None:
@@ -392,11 +420,13 @@ async def _sync_bot_commands(ctx) -> None:
     user_cmds = [
         BotCommand("start", "Mulai bot"),
         BotCommand("catalog", "Lihat katalog koleksi"),
+        BotCommand("koleksi", "Koleksi & riwayat saya"),
         BotCommand("vip", "Channel Private VIP"),
         BotCommand("premium", "Paket Premium & Alltime"),
         BotCommand("stars", "Panduan beli/isi Stars"),
         BotCommand("donate", "Dukung bot (donasi)"),
         BotCommand("help", "Cara pakai"),
+        BotCommand("clean", "Bersihkan layar chat"),
         BotCommand("ping", "Cek status bot"),
         BotCommand("cancel", "Batal input/sesi aktif"),
     ]
