@@ -35,9 +35,10 @@ async def main() -> None:
     if hasattr(os, "umask"):
         os.umask(0o077)  # session/db/backup lahir privat
     # .env di folder project, bukan cwd proses.
-    load_dotenv(pathlib.Path(__file__).resolve().parent / ".env")
+    env_path = pathlib.Path(__file__).resolve().parent / ".env"
+    load_dotenv(env_path)
     try:
-        cfg = Config.from_env()
+        cfg = Config.from_env(env_file=env_path)
         app = build_client(cfg)
     except (ValueError, RuntimeError) as e:
         print(f"❌ Bot tidak bisa start: {e}", file=sys.stderr)
@@ -71,7 +72,8 @@ async def main() -> None:
             log.info("Sinyal berhenti diterima; menutup dengan anggun…")
         finally:
             # Beri album yang sedang terkumpul kesempatan flush singkat.
-            album_tasks = list(getattr(app, "_album_tasks", {}).values())
+            album_tasks = list(getattr(app, "_active_album_tasks", None)
+                               or getattr(app, "_album_tasks", {}).values())
             if album_tasks:
                 try:
                     await asyncio.wait_for(

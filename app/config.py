@@ -27,14 +27,17 @@ KNOWN_ENV_VARS = {
     "DATABASE_PATH", "EVENTS_RETENTION_DAYS", "START_MESSAGE",
     "FORCE_SUB_MESSAGE",
 }
-# Prefix variabel bot: nama tak dikenal dengan prefix ini hampir pasti
-# typo (mis. FORCE_SUB_MOD) dan ditolak, bukan diabaikan diam-diam.
-# Variabel sistem/Docker (TZ, PATH, HOSTNAME, PYTHON*) tidak kena.
+# Prefix khas bot ini: nama tak dikenal dengan prefix ini di environment
+# host hampir pasti typo (mis. FORCE_SUB_MOD) dan ditolak. Prefix generik
+# lintas aplikasi (API_, DB_, DATABASE_, BOT_, ADMIN, START_, OWNER_)
+# SENGAJA tidak dicek di os.environ: di VPS/PaaS variabel seperti
+# DATABASE_URL/API_KEY/DB_HOST milik layanan lain tidak boleh membuat
+# bot menolak start. Typo di file .env tetap tertangkap penuh lewat
+# pemeriksaan semua key .env terhadap KNOWN_ENV_VARS di from_env().
 KNOWN_ENV_PREFIXES = (
     "FORCE_SUB_", "ADS_", "PREMIUM_", "VIDEO_", "AUTO_DELETE_",
     "DEFAULT_LINK_", "EXPIRY_", "EVENTS_", "NOTIFY_", "QR_",
-    "PROTECT_", "START_", "DATABASE_", "API_", "BOT_", "OWNER_",
-    "DB_", "ADMIN",
+    "PROTECT_",
 )
 _BOT_TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
 _API_HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -175,8 +178,21 @@ class Config:
              *self.force_sub_channels]))
 
     @classmethod
-    def from_env(cls) -> "Config":
+    def from_env(cls, env_file=None) -> "Config":
         from .tokens import parse_duration
+
+        # Semua key di file .env pasti milik bot ini: key tak dikenal
+        # apa pun di sana adalah typo (termasuk tanpa prefix khas).
+        if env_file is not None and pathlib.Path(env_file).is_file():
+            from dotenv import dotenv_values
+            unknown_file = sorted(
+                k for k in dotenv_values(env_file)
+                if k not in KNOWN_ENV_VARS)
+            if unknown_file:
+                _fail(", ".join(unknown_file),
+                      "variabel tidak dikenal di file .env (typo?) — bot "
+                      "menolak start daripada mengabaikannya diam-diam. "
+                      "Periksa ejaannya terhadap .env.example.")
 
         missing = [k for k in ("API_ID", "API_HASH", "BOT_TOKEN",
                                "OWNER_ID", "DB_CHANNEL")

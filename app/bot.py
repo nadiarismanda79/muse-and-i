@@ -20,6 +20,7 @@ import pathlib
 import random
 import re
 import secrets
+import shlex
 import time
 
 from pyrogram import Client, ContinuePropagation, StopPropagation, filters
@@ -55,7 +56,7 @@ ADMIN_COMMANDS = [
     "publish", "unpublish", "resetfsub", "refund", "cancelbroadcast",
 ]
 ALL_COMMANDS = ["start", "help", "ping", "premium", "catalog", "katalog",
-                *ADMIN_COMMANDS]
+                "cancel", *ADMIN_COMMANDS]
 
 
 def parse_options(args: list[str]) -> dict:
@@ -147,6 +148,27 @@ def parse_options(args: list[str]) -> dict:
     return opts
 
 
+def split_command_args(msg) -> list[str]:
+    """Argumen command dengan dukungan tanda kutip:
+    /genlink --label "Ebook Bisnis" --category "Film Action".
+    msg.command Pyrogram memecah spasi mentah tanpa kutip, jadi teks
+    asli dipecah ulang dengan shlex. Tanpa teks (unit test lama yang
+    hanya mengisi command=[...]) fallback ke msg.command[1:]."""
+    text = getattr(msg, "text", None) or getattr(msg, "caption", None)
+    if text and text.startswith("/"):
+        parts = text.split(maxsplit=1)
+        if len(parts) == 1:
+            return []
+        try:
+            return shlex.split(parts[1])
+        except ValueError:
+            raise ValueError(
+                "Tanda kutip pada opsi tidak ditutup; periksa lagi "
+                "penulisan opsi multi-kata, mis. --label \"Ebook Bisnis\".")
+    command = getattr(msg, "command", None) or []
+    return list(command[1:])
+
+
 def md_escape(text) -> str:
     """Escape semua karakter markdown Pyrogram dari data tak tepercaya,
     termasuk ~~coret~~, ||spoiler||, --coret--, dan >quote."""
@@ -218,12 +240,20 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     album_buffer: dict[tuple[int, str], list] = {}
     album_last_seen: dict = {}
     album_tasks: dict[tuple[int, str], asyncio.Task] = {}
+    # Task album yang benar-benar masih jalan (termasuk store_album):
+    # shutdown menunggu set ini, bukan album_tasks yang sudah di-pop.
+    active_album_tasks: set[asyncio.Task] = set()
     warned_at: dict[str, float] = {}
     username_cache: dict[str, object] = {}
     workdir = str(pathlib.Path(cfg.database_path).parent or ".")
     try:
+        existed = pathlib.Path(workdir).is_dir()
         pathlib.Path(workdir).mkdir(parents=True, exist_ok=True)
-        pathlib.Path(workdir).chmod(0o700)
+        if not existed:
+            try:
+                pathlib.Path(workdir).chmod(0o700)
+            except OSError:
+                pass  # folder bersama: jangan blokir startup
     except OSError as e:
         raise RuntimeError(
             f"Folder data {workdir!r} tidak bisa dibuat/diakses ({e}). "
@@ -435,10 +465,6 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         if not fixed and not pool_now:
             return []
         ts = int(now())
-        if cfg.force_sub_mode == "strict":
-            missing, _errors = await check_channels(
-                user_id, fixed + pool_now)
-            return missing
         row = db.get_force_sub_pass(user_id)
         assigned: list[int] = []
         assignment_until = 0
@@ -460,7 +486,10 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         # Bila pool rotasi sudah dikosongkan owner, jangan terus menagih
         # channel assignment lama sampai masa lock berakhir.
         pool_to_check = assigned if (assignment_valid and pool_now) else pool_now
-        if (row and recheck_until > ts and set(pass_fixed) == set(fixed)
+        # strict: assignment lock tetap dihormati, hanya cache cek-ulang
+        # yang tidak pernah dipakai (selalu cek realtime).
+        if (cfg.force_sub_mode != "strict" and row
+                and recheck_until > ts and set(pass_fixed) == set(fixed)
                 and pool_to_check == assigned):
             return []  # masih dalam masa cek-ulang
         missing, errors = await check_channels(
@@ -737,6 +766,12 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         for item in items:
             if item["message_id"] in already_sent:
                 continue
+            if db.is_banned(user.id):
+                # Diban di tengah batch: sisa file tidak dikirim,
+                # tanpa balasan ke user yang diban.
+                failed += 1
+                stopped = True
+                break
             fresh = db.get_link_by_id(link["id"])
             parent = db.parent_link(fresh) if fresh else None
             if not fresh or fresh["revoked"] or (
@@ -807,7 +842,10 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                                partial=not complete)
         except Exception:
             log.exception("record_download gagal link %s", link["id"])
-        db.finish_delivery(link["id"], user.id, complete=complete,
+        # stopped (dicabut/kedaluwarsa/diban di tengah kirim): bersihkan
+        # reservasi+jurnal sekarang, tidak ada retry untuk link mati.
+        db.finish_delivery(link["id"], user.id,
+                           complete=complete or stopped,
                            now=int(now()))
         if not complete and not stopped:
             if flood_wait:
@@ -883,7 +921,15 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             return "not_found", [], True
         if basis == "catalog" and not db.catalog_eligible(
                 link, now=int(now())):
-            return "not_found", [], True
+            # Pengecualian sempit: user yang sama dengan pengiriman
+            # parsial masih dalam TTL boleh retry dari katalog walau
+            # kuota link sudah habis (link tetap public & hidup).
+            if not (link["public"] and link["bound_user_id"] is None
+                    and not (link["expires_at"]
+                             and link["expires_at"] <= now())
+                    and db.has_partial_delivery(
+                        link["id"], user.id, now=int(now()))):
+                return "not_found", [], True
         if link["bound_user_id"] and link["bound_user_id"] != user.id:
             return "bound", [], True
         if link["expires_at"] and link["expires_at"] <= now():
@@ -903,6 +949,14 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                 return "pending_purchase", [], True
             else:
                 return "invoice", [], True
+        # Kuota habis ditolak di sini, sebelum force-sub/password/panel
+        # sponsor — kecuali user ini punya retry parsial dalam TTL.
+        if (count_quota and link["max_downloads"] is not None
+                and link["quota_used"] >= link["max_downloads"]
+                and (basis == "purchase" or not link["price_stars"])
+                and not db.has_partial_delivery(
+                    link["id"], user.id, now=int(now()))):
+            return "quota", [], count_quota
         missing = await force_sub_ok(user.id)
         if missing:
             return "force_sub", missing, count_quota
@@ -951,6 +1005,9 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         if decision == "bound":
             await msg.reply("🔒 Link pribadi ini hanya untuk pembelinya.")
             return
+        if decision == "quota":
+            await msg.reply("🚫 Kuota unduh link ini sudah habis.")
+            return
         if decision == "invoice":
             if limiters["invoice"].allow(user.id, action="invoice"):
                 await send_link_invoice(msg, link)
@@ -978,7 +1035,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             db.set_pending_password(user.id, link["id"], basis,
                                     int(now()) + 600, now=int(now()))
             await msg.reply("🔐 Link ini dilindungi password. "
-                            "Kirim password-nya:")
+                            "Kirim password-nya (atau /cancel untuk "
+                            "membatalkan):")
             return
         await gate_or_deliver(msg, link, user=user, skip_ads=skip_ads,
                               count_quota=count_quota, basis=basis)
@@ -1663,6 +1721,14 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         m = await msg.reply("🏓 Pong!")
         await m.edit(f"🏓 Pong! `{int((time.time() - t0) * 1000)} ms`")
 
+    @on_message(filters.command("cancel") & filters.private)
+    async def cancel_cmd(_, msg: Message):
+        touch(msg.from_user)
+        if db.clear_pending_passwords(msg.from_user.id):
+            await msg.reply("✅ Sesi password dibatalkan.")
+        else:
+            await msg.reply("Tidak ada sesi password yang aktif.")
+
     # -- menu admin ---------------------------------------------------------------
     def menu_markup():
         return InlineKeyboardMarkup([
@@ -1694,13 +1760,22 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         if not is_admin(query.from_user.id):
             return
         if query.data.endswith("stats"):
-            s = db.stats(now=int(now()))
-            sales = db.sales_stats(now=int(now()))
-            await query.message.reply(
-                f"📊 User: {s['users']} • Link aktif: {s['links']} • "
-                f"File: {s['files']} • Link pembeli: {s['bound_links']} • "
-                f"Total unduh: {s['downloads']} • "
-                f"Penjualan: {sales['purchases']}x ({sales['stars']} Stars)")
+            if query.from_user.id == cfg.owner_id:
+                s = db.stats(now=int(now()))
+                sales = db.sales_stats(now=int(now()))
+                await query.message.reply(
+                    f"📊 User: {s['users']} • Link aktif: {s['links']} • "
+                    f"File: {s['files']} • Link pembeli: "
+                    f"{s['bound_links']} • Total unduh: {s['downloads']} • "
+                    f"Penjualan: {sales['purchases']}x "
+                    f"({sales['stars']} Stars)")
+            else:
+                s = db.stats(now=int(now()),
+                             created_by=query.from_user.id)
+                await query.message.reply(
+                    f"📊 Link milikmu — aktif: {s['links']} dari "
+                    f"{s['links_total']} • File: {s['files']} • "
+                    f"Total unduh: {s['downloads']}")
         else:
             rows = db.recent_links(
                 10, created_by=None
@@ -1731,7 +1806,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                 "[--tags a,b] [--public] [--label teks] [--force]`")
             return
         try:
-            opts = parse_options(msg.command[1:])
+            opts = parse_options(split_command_args(msg))
             await store_and_link(msg, msg.reply_to_message, opts)
         except ValueError as e:
             await msg.reply(f"⚠️ {e}")
@@ -1748,7 +1823,11 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
         # bisa membungkus file admin lain jadi link gratis publik.
         if not await require_owner(msg):
             return
-        args = msg.command[1:]
+        try:
+            args = split_command_args(msg)
+        except ValueError as e:
+            await msg.reply(f"⚠️ {e}")
+            return
         nums = args[:2] if len(args) >= 2 and \
             all(a.isdigit() for a in args[:2]) else []
         if len(nums) < 2:
@@ -1832,7 +1911,10 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                                 "admin di database channel, lalu coba lagi.")
                         except Exception:
                             log.exception("gagal membalas error album")
-                album_tasks[key] = asyncio.create_task(flush_album())
+                task = asyncio.create_task(flush_album())
+                album_tasks[key] = task
+                active_album_tasks.add(task)
+                task.add_done_callback(active_album_tasks.discard)
             return
         try:
             await store_and_link(msg, msg, parse_options([]))
@@ -1998,9 +2080,24 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     async def stats(_, msg: Message):
         if not await require_admin(msg):
             return
+        # /users dan statistik global+penjualan khusus owner; admin
+        # non-owner hanya ringkasan link buatannya sendiri.
+        if msg.command[0] == "users" \
+                and msg.from_user.id != cfg.owner_id:
+            await msg.reply("🔒 /users khusus owner bot.")
+            return
+        up = int(now() - STARTED)
+        if msg.from_user.id != cfg.owner_id:
+            s = db.stats(now=int(now()), created_by=msg.from_user.id)
+            await msg.reply(
+                f"📊 **Statistik link milikmu**\n"
+                f"🔗 Link aktif: {s['links']} dari {s['links_total']}\n"
+                f"📦 File tersimpan: {s['files']}\n"
+                f"⬇️ Total unduh: {s['downloads']}\n"
+                f"⏱️ Uptime: {up // 3600}j {(up % 3600) // 60}m")
+            return
         s = db.stats(now=int(now()))
         sales = db.sales_stats(now=int(now()))
-        up = int(now() - STARTED)
         await msg.reply(
             f"📊 **Statistik**\n👥 User: {s['users']} "
             f"(banned {s['banned']}, blocked {s['blocked']})\n"
@@ -2026,14 +2123,33 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             await msg.reply("User ID tidak valid.")
             return
         banned = msg.command[0] == "ban"
+        actor = msg.from_user.id
         if banned and target == cfg.owner_id:
             await msg.reply("🚫 Owner tidak bisa diban.")
             return
-        if target in cfg.admin_ids and msg.from_user.id != cfg.owner_id:
+        if banned and target == actor:
+            await msg.reply("🚫 Kamu tidak bisa memban diri sendiri.")
+            return
+        if target in cfg.admin_ids and actor != cfg.owner_id:
             await msg.reply(
                 "🔒 Memban/meng-unban admin lain khusus owner bot.")
             return
-        db.set_banned(target, banned)
+        if actor != cfg.owner_id:
+            if banned and (db.is_premium(target, now=int(now()))
+                           or db.has_fulfilled_purchase(target)):
+                await msg.reply(
+                    "🔒 User premium/pembeli hanya bisa diban owner "
+                    "bot; laporkan ke owner bila memang bermasalah.")
+                return
+            if not banned and db.is_banned(target) \
+                    and db.banned_by(target) != actor:
+                # Ban owner/admin lain/legacy (banned_by NULL) hanya
+                # bisa dibuka owner atau admin yang memasangnya.
+                await msg.reply(
+                    "🔒 Ban ini dipasang owner/admin lain; hanya "
+                    "mereka yang bisa mencabutnya.")
+                return
+        db.set_banned(target, banned, banned_by=actor)
         if banned:
             db.clear_force_sub_pass(target)
         await msg.reply("🚫 User diban." if banned else "✅ Ban dicabut.")
@@ -2204,15 +2320,33 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
             except (UserIsBlocked, InputUserDeactivated) as e:
                 send_error = ("permanent", e)
             except Exception as e:
-                if type(e).__name__ in ("PeerIdInvalid", "UserDeactivated",
-                                        "UserIsBot"):
+                if row["kind"] == "copy" and type(e).__name__ in (
+                        "MessageIdInvalid", "MessageEmpty"):
+                    # Pesan sumber terhapus: retry ke semua penerima
+                    # sia-sia, batalkan sisa broadcast ini.
+                    send_error = ("source_gone", e)
+                elif type(e).__name__ in (
+                        "PeerIdInvalid", "UserDeactivated", "UserIsBot",
+                        "ChatIdInvalid"):
                     send_error = ("permanent", e)
                 else:
                     send_error = ("transient", e)
             # Pencatatan hasil terpisah dari pengiriman: kegagalan catat
             # tidak menandai pending (yang menyebabkan duplikat).
             try:
-                if send_error is None:
+                if send_error is not None \
+                        and send_error[0] == "source_gone":
+                    db.mark_recipient(
+                        row["broadcast_id"], uid, "failed",
+                        error="pesan sumber broadcast tidak ditemukan",
+                        now=int(now()))
+                    db.cancel_broadcast(row["broadcast_id"],
+                                        now=int(now()))
+                    await alarm_owner(
+                        f"🚨 Broadcast #{row['broadcast_id']} dibatalkan: "
+                        "pesan sumbernya sudah terhapus/tidak ditemukan.",
+                        key=f"broadcast-source:{row['broadcast_id']}")
+                elif send_error is None:
                     db.mark_recipient(row["broadcast_id"], uid, "sent",
                                       now=int(now()))
                 elif send_error[0] == "permanent":
@@ -2239,6 +2373,8 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
                 log.exception("gagal mencatat hasil broadcast %s/%s; "
                               "baris dibiarkan apa adanya",
                               row["broadcast_id"], uid)
+            if send_error is not None and send_error[0] == "source_gone":
+                break
             await asyncio.sleep(0.05)
         for broadcast_id in touched_broadcasts:
             if db.finish_broadcast_if_done(broadcast_id, now=int(now())):
@@ -2594,6 +2730,7 @@ def build_client(cfg: Config, client_factory=None, db: DB | None = None,
     app._preflight = preflight
     app._touch_heartbeat = touch_heartbeat
     app._album_tasks = album_tasks
+    app._active_album_tasks = active_album_tasks
     app._open_link = open_link
     app._authorize = authorize
     app._force_sub_ok = force_sub_ok
@@ -2609,6 +2746,7 @@ HELP_TEXT = """📖 **Bantuan**
 /premium — beli/perpanjang Premium (Telegram Stars)
 /catalog — jelajahi katalog per kategori (juga /katalog)
 Inline: ketik `@bot kata_kunci` di chat mana pun untuk mencari katalog
+/cancel — batalkan prompt password yang sedang aktif
 
 **Admin**
 Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
@@ -2624,7 +2762,7 @@ Kirim/forward file (atau album) ke bot → otomatis dibuatkan link
 /extend — `/extend <token|alias|#id> 7d` (link permanen tidak diubah)
 /search — cari dari label/alias/kategori/tag/caption (admin non-owner: milik sendiri)
 /stats · /users — statistik bot
-/ban · /unban — `/ban <user_id>` (ban admin khusus owner)
+/ban · /unban — `/ban <user_id>` (admin non-owner: hanya user biasa, dan hanya mencabut ban buatannya sendiri)
 
 **Owner saja**
 /batch — `/batch <id_awal> <id_akhir> [opsi sama seperti /genlink]`

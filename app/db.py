@@ -20,8 +20,16 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
+try:
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+
+# Batas hidup retry pengiriman parsial: lewat ini reservasi partial
+# dianggap selesai (pembeli boleh beli ulang, baris dibersihkan prune).
+PARTIAL_DELIVERY_TTL_SECONDS = 7 * 86400
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -29,7 +37,7 @@ CREATE TABLE IF NOT EXISTS users(
   user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
   banned INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL,
   blocked INTEGER NOT NULL DEFAULT 0, premium_until INTEGER,
-  started_bot INTEGER NOT NULL DEFAULT 0);
+  started_bot INTEGER NOT NULL DEFAULT 0, banned_by INTEGER);
 CREATE TABLE IF NOT EXISTS links(
   id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT UNIQUE NOT NULL,
   created_by INTEGER NOT NULL, created_at INTEGER NOT NULL,
@@ -101,6 +109,7 @@ _MIGRATION_COLUMNS = [
     ("users", "blocked", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "premium_until", "INTEGER"),
     ("users", "started_bot", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "banned_by", "INTEGER"),
     ("links", "alias", "TEXT"),
     ("links", "public", "INTEGER NOT NULL DEFAULT 0"),
     ("links", "category", "TEXT"),
@@ -183,8 +192,15 @@ class DB:
             if path != ":memory:":
                 parent = os.path.dirname(path) or "."
                 try:
+                    existed = os.path.isdir(parent)
                     os.makedirs(parent, exist_ok=True)
-                    os.chmod(parent, 0o700)
+                    if not existed:
+                        # Folder yang baru dibuat bot: kunci 0700.
+                        # Folder lama milik bersama tidak diubah izinnya.
+                        try:
+                            os.chmod(parent, 0o700)
+                        except OSError:
+                            pass
                 except OSError as e:
                     raise RuntimeError(
                         f"Folder database {parent!r} tidak bisa dibuat/"
@@ -230,11 +246,17 @@ class DB:
     # -- infrastruktur ---------------------------------------------------
     def _acquire_instance_lock(self, path: str):
         """Satu instance saja per database; instance kedua ditolak jelas."""
-        if fcntl is None:
+        if fcntl is None and msvcrt is None:
             return
         fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:  # Windows: kunci 1 byte pertama (tulis dulu bila kosong)
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         except OSError:
             os.close(fd)
             raise RuntimeError(
@@ -416,10 +438,26 @@ class DB:
         row = self._one("SELECT banned FROM users WHERE user_id=?", (user_id,))
         return bool(row and row["banned"])
 
-    def set_banned(self, user_id, banned: bool):
-        self._run("INSERT INTO users(user_id,banned,joined_at) VALUES(?,?,?) "
-                  "ON CONFLICT(user_id) DO UPDATE SET banned=excluded.banned",
-                  (user_id, int(banned), int(time.time())))
+    def set_banned(self, user_id, banned: bool, banned_by=None):
+        # banned_by dicatat saat ban, dikosongkan saat unban. Ban lama
+        # (banned=1, banned_by NULL) diperlakukan sebagai ban owner/legacy.
+        self._run(
+            "INSERT INTO users(user_id,banned,banned_by,joined_at) "
+            "VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+            "banned=excluded.banned, banned_by=excluded.banned_by",
+            (user_id, int(banned),
+             banned_by if banned else None, int(time.time())))
+
+    def banned_by(self, user_id):
+        row = self._one(
+            "SELECT banned_by FROM users WHERE user_id=? AND banned=1",
+            (user_id,))
+        return row[0] if row else None
+
+    def has_fulfilled_purchase(self, user_id) -> bool:
+        return self._one(
+            "SELECT 1 FROM purchases WHERE user_id=? "
+            "AND status='fulfilled'", (user_id,)) is not None
 
     def remove_user(self, user_id):
         # Jangan hapus baris: premium_until & catatan ban harus bertahan.
@@ -781,14 +819,28 @@ class DB:
     # teks password admin jatuh ke admin_upload (ter-upload ke gudang).
     def set_pending_password(self, user_id, link_id, basis, expires_at,
                              now=None):
-        self._run(
-            "INSERT INTO pending_passwords(user_id,link_id,basis,"
-            "expires_at,created_at) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(user_id,link_id) DO UPDATE SET "
-            "basis=excluded.basis, expires_at=excluded.expires_at, "
-            "created_at=excluded.created_at",
-            (user_id, link_id, basis, int(expires_at),
-             int(now if now is not None else time.time())))
+        # Satu sesi aktif per user: prompt baru membatalkan prompt lama,
+        # jadi tidak ada sesi zombie yang membajak teks berikutnya.
+        with self._lock:
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                self.conn.execute(
+                    "DELETE FROM pending_passwords WHERE user_id=?",
+                    (user_id,))
+                self.conn.execute(
+                    "INSERT INTO pending_passwords(user_id,link_id,basis,"
+                    "expires_at,created_at) VALUES(?,?,?,?,?)",
+                    (user_id, link_id, basis, int(expires_at),
+                     int(now if now is not None else time.time())))
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
+
+    def clear_pending_passwords(self, user_id) -> int:
+        return self._run(
+            "DELETE FROM pending_passwords WHERE user_id=?",
+            (user_id,)).rowcount
 
     def pending_passwords(self, user_id):
         return self._query(
@@ -799,6 +851,14 @@ class DB:
         self._run(
             "DELETE FROM pending_passwords WHERE user_id=? AND link_id=?",
             (user_id, link_id))
+
+    def has_partial_delivery(self, link_id, user_id, now=None) -> bool:
+        now = now if now is not None else int(time.time())
+        return self._one(
+            "SELECT 1 FROM delivery_reservations WHERE link_id=? "
+            "AND user_id=? AND state='partial' AND updated_at>?",
+            (link_id, user_id,
+             now - PARTIAL_DELIVERY_TTL_SECONDS)) is not None
 
     def prune_events(self, retention_days: int, now=None) -> int:
         if retention_days <= 0:
@@ -833,6 +893,29 @@ class DB:
         out["force_sub_passes"] = self._run(
             "DELETE FROM force_sub_passes WHERE assignment_until IS NOT NULL "
             "AND assignment_until<?", (now - 30 * 86400,)).rowcount
+        # Reservasi partial kedaluwarsa / link mati: hapus beserta
+        # jurnalnya supaya tidak memblokir beli ulang selamanya.
+        stale_partial = (
+            "SELECT r.link_id, r.user_id FROM delivery_reservations r "
+            "JOIN links l ON l.id=r.link_id WHERE r.state='partial' "
+            "AND (r.updated_at<=? OR l.revoked=1 "
+            "OR (l.expires_at IS NOT NULL AND l.expires_at<=?))")
+        cutoff = now - PARTIAL_DELIVERY_TTL_SECONDS
+        with self._lock:
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                self.conn.execute(
+                    "DELETE FROM delivery_journal WHERE (link_id,user_id) "
+                    f"IN ({stale_partial})", (cutoff, now))
+                cur = self.conn.execute(
+                    "DELETE FROM delivery_reservations WHERE "
+                    "(link_id,user_id) IN "
+                    f"({stale_partial})", (cutoff, now))
+                out["partial_reservations"] = cur.rowcount
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
         try:
             self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except Exception:
@@ -962,9 +1045,13 @@ class DB:
         params.append(limit)
         return self._query(sql, params)
 
-    def stats(self, now=None) -> dict:
+    def stats(self, now=None, created_by=None) -> dict:
+        # created_by terisi: ringkasan link milik admin itu saja, tanpa
+        # angka user/penjualan global (khusus owner).
         now = now or int(time.time())
         q = lambda s, p=(): self._one(s, p)[0]
+        own = " AND created_by=?" if created_by is not None else ""
+        own_p = (created_by,) if created_by is not None else ()
         return {
             "users": q("SELECT COUNT(*) FROM users"),
             "banned": q("SELECT COUNT(*) FROM users WHERE banned=1"),
@@ -976,16 +1063,18 @@ class DB:
                 "AND bound_user_id IS NULL "
                 "AND (expires_at IS NULL OR expires_at>?) "
                 "AND (price_stars IS NOT NULL OR max_downloads IS NULL "
-                "OR quota_used<max_downloads)",
-                (now,)),
+                "OR quota_used<max_downloads)" + own,
+                (now,) + own_p),
             "links_total": q("SELECT COUNT(*) FROM links "
-                             "WHERE bound_user_id IS NULL"),
+                             "WHERE bound_user_id IS NULL" + own, own_p),
             "bound_links": q("SELECT COUNT(*) FROM links "
-                             "WHERE bound_user_id IS NOT NULL"),
+                             "WHERE bound_user_id IS NOT NULL" + own,
+                             own_p),
             "downloads": q("SELECT COALESCE(SUM(downloads),0) FROM links "
-                           "WHERE bound_user_id IS NULL"),
+                           "WHERE bound_user_id IS NULL" + own, own_p),
             "files": q("SELECT COUNT(*) FROM link_items i JOIN links l "
-                       "ON l.id=i.link_id WHERE l.bound_user_id IS NULL"),
+                       "ON l.id=i.link_id WHERE l.bound_user_id IS NULL"
+                       + (" AND l.created_by=?" if own else ""), own_p),
         }
 
     # premium & purchases (ledger pembayaran) -----------------------------
@@ -1165,12 +1254,9 @@ class DB:
         if bound["max_downloads"] is not None \
                 and bound["quota_used"] >= bound["max_downloads"]:
             # Kuota habis, kecuali ada siklus parsial yang belum selesai
-            # (retry item gagal tidak memotong kuota lagi).
-            row = self._one(
-                "SELECT 1 FROM delivery_reservations WHERE link_id=? "
-                "AND user_id=? AND state='partial'",
-                (bound["id"], bound["bound_user_id"]))
-            return row is not None
+            # dan masih dalam TTL retry (retry tidak memotong kuota).
+            return self.has_partial_delivery(
+                bound["id"], bound["bound_user_id"], now=now)
         return True
 
     def active_purchase(self, user_id, link_id, now=None):

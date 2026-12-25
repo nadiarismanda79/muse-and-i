@@ -1570,5 +1570,355 @@ if HAS_PYROGRAM:
             self.assertLess(until2, int(time.time()) + 8 * 86400)
 
 
+    class BatchABRegressionTest(unittest.IsolatedAsyncioTestCase):
+        """Regresi laporan Neon Batch A (#1-#5) + Batch B (#6-#10)."""
+
+        def _partial(self, db, lid, uid, updated_at, sent_items=()):
+            db._run(
+                "INSERT INTO delivery_reservations(link_id,user_id,state,"
+                "quota_counted,counter_counted,reserved_at,updated_at) "
+                "VALUES(?,?,'partial',1,1,?,?)",
+                (lid, uid, updated_at, updated_at))
+            for mid in sent_items:
+                db.mark_delivery_item(lid, uid, mid, "sent",
+                                      now=updated_at)
+
+        async def test_quota_exhausted_rejected_before_gates(self):
+            app, db, _ = make_app(
+                force_sub_channels=[-1002], ads_enabled=True,
+                ads_links=["https://example.com"], ads_count=1)
+            lid = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "f")],
+                max_downloads=1,
+                password_hash=hash_password("rahasia"))
+            db._run("UPDATE links SET quota_used=1, downloads=1 "
+                    "WHERE id=?", (lid,))
+            user = FakeUser(3)  # belum join force-sub
+            msg = FakeMessage(user)
+            await app._open_link(msg, db.get_link_by_id(lid), user)
+            self.assertTrue(any("Kuota" in t for t, _ in msg.replies))
+            self.assertEqual(db.pending_passwords(3), [])
+            self.assertEqual(app.copies, [])
+
+        async def test_quota_partial_retry_and_catalog_retry(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "a"), (11, "v", "b")],
+                                 max_downloads=1, public=True)
+            db._run("UPDATE links SET quota_used=1, downloads=1 "
+                    "WHERE id=?", (lid,))
+            now_ts = int(time.time())
+            self._partial(db, lid, 3, now_ts, sent_items=[10])
+            user = FakeUser(3)
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user,
+                                 basis="catalog")
+            self.assertEqual([c[2] for c in app.copies], [11])
+
+        async def test_single_password_session_and_cancel(self):
+            from pyrogram import StopPropagation
+            app, db, _ = make_app()
+            lid1 = db.create_link(
+                hash_token(new_token()), 1, [(10, "u", "a")],
+                password_hash=hash_password("rahasia1"))
+            lid2 = db.create_link(
+                hash_token(new_token()), 1, [(11, "v", "b")],
+                password_hash=hash_password("rahasia2"))
+            admin = FakeUser(1)
+            await app._open_link(FakeMessage(admin),
+                                 db.get_link_by_id(lid1), admin)
+            await app._open_link(FakeMessage(admin),
+                                 db.get_link_by_id(lid2), admin)
+            sessions = db.pending_passwords(1)
+            self.assertEqual([s["link_id"] for s in sessions], [lid2])
+            pw = FakeMessage(admin, text="rahasia2")
+            with self.assertRaises(StopPropagation):
+                await app._handlers["password_reply"](app, pw)
+            self.assertEqual(db.pending_passwords(1), [])
+            # Teks admin berikutnya ter-upload, tidak terhisap zombie.
+            before = db.stats()["links_total"]
+            await app._handlers["admin_upload"](
+                app, FakeMessage(admin, text="catatan biasa"))
+            self.assertEqual(db.stats()["links_total"], before + 1)
+            # /cancel membersihkan sesi.
+            await app._open_link(FakeMessage(admin),
+                                 db.get_link_by_id(lid1), admin)
+            self.assertEqual(len(db.pending_passwords(1)), 1)
+            msg = FakeMessage(admin, text="/cancel", command=["cancel"])
+            await app._handlers["cancel_cmd"](app, msg)
+            self.assertEqual(db.pending_passwords(1), [])
+            self.assertTrue(any("dibatalkan" in t for t, _ in msg.replies))
+
+        def test_host_env_generic_vars_do_not_block_start(self):
+            base = {"API_ID": "123", "API_HASH": "a" * 32,
+                    "BOT_TOKEN": "123456789:" + "A" * 35,
+                    "OWNER_ID": "1", "DB_CHANNEL": "-100123"}
+            host = {**base, "DATABASE_URL": "postgres://x",
+                    "API_KEY": "xxx", "DB_HOST": "localhost",
+                    "ADMIN_EMAIL": "a@b.c"}
+            with mock.patch.dict(os.environ, host, clear=True):
+                cfg = Config.from_env()
+            self.assertEqual(cfg.owner_id, 1)
+            # Typo prefix khas bot di os.environ tetap ditolak.
+            with mock.patch.dict(os.environ,
+                                 {**base, "FORCE_SUB_MOD": "strict"},
+                                 clear=True):
+                with self.assertRaises(SystemExit):
+                    Config.from_env()
+            # Typo apa pun di file .env ditolak dan disebut namanya.
+            with tempfile.TemporaryDirectory() as tmp:
+                env_file = os.path.join(tmp, ".env")
+                with open(env_file, "w") as f:
+                    f.write("OWNR_ID=1\nAPI_HSH=abc\n")
+                with mock.patch.dict(os.environ, base, clear=True):
+                    with self.assertRaises(SystemExit) as ctx:
+                        Config.from_env(env_file=env_file)
+                self.assertIn("OWNR_ID", str(ctx.exception))
+
+        def test_partial_ttl_bound_alive_and_prune(self):
+            from app.db import PARTIAL_DELIVERY_TTL_SECONDS
+            db = DB(":memory:")
+            now_ts = int(time.time())
+            bound = db.create_link(hash_token(new_token()), 1,
+                                   [(10, "u", "f")], max_downloads=1,
+                                   bound_user_id=3)
+            db._run("UPDATE links SET quota_used=1 WHERE id=?", (bound,))
+            old = now_ts - PARTIAL_DELIVERY_TTL_SECONDS - 60
+            self._partial(db, bound, 3, old, sent_items=[10])
+            self.assertFalse(db.has_partial_delivery(bound, 3,
+                                                     now=now_ts))
+            self.assertFalse(db.bound_alive(db.get_link_by_id(bound),
+                                            now=now_ts))
+            out = db.prune_retention(now=now_ts)
+            self.assertEqual(out["partial_reservations"], 1)
+            self.assertIsNone(db._one(
+                "SELECT 1 FROM delivery_reservations WHERE link_id=?",
+                (bound,)))
+            self.assertIsNone(db._one(
+                "SELECT 1 FROM delivery_journal WHERE link_id=?",
+                (bound,)))
+            # Partial segar pada link revoked ikut dibersihkan prune.
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(11, "v", "g")], max_downloads=1)
+            self._partial(db, lid, 4, now_ts, sent_items=[11])
+            db.revoke_by_id(lid)
+            out = db.prune_retention(now=now_ts)
+            self.assertEqual(out["partial_reservations"], 1)
+
+        async def test_revoked_mid_delivery_no_orphan_reservation(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "a"), (11, "v", "b")])
+            orig_copy = app.copy_message
+
+            async def copy_then_revoke(chat_id, from_chat_id, message_id,
+                                       **kwargs):
+                result = await orig_copy(chat_id, from_chat_id,
+                                         message_id, **kwargs)
+                db.revoke_by_id(lid)
+                return result
+            app.copy_message = copy_then_revoke
+            user = FakeUser(3)
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
+            self.assertEqual([c[2] for c in app.copies], [10])
+            self.assertIsNone(db._one(
+                "SELECT 1 FROM delivery_reservations WHERE link_id=?",
+                (lid,)))
+            self.assertIsNone(db._one(
+                "SELECT 1 FROM delivery_journal WHERE link_id=?", (lid,)))
+
+        async def test_album_task_tracked_until_store_done(self):
+            clock = [1000000.0]
+            app, db, _ = make_app(clock=lambda: clock[0])
+            admin = FakeUser(1)
+            msg = FakeMessage(admin)
+            msg.media = object()
+            msg.media_group_id = "album-x"
+            orig_copy = msg.copy
+
+            async def slow_copy(chat_id):
+                await asyncio.sleep(0.3)
+                return await orig_copy(chat_id)
+            msg.copy = slow_copy
+            await app._handlers["admin_upload"](app, msg)
+            clock[0] += 5  # lewati masa quiet flush_album
+            await asyncio.sleep(0.05)
+            self.assertEqual(len(app._active_album_tasks), 1)
+            await asyncio.gather(*list(app._active_album_tasks))
+            self.assertEqual(len(app._active_album_tasks), 0)
+            self.assertEqual(db.stats()["links_total"], 1)
+
+        async def test_banned_mid_delivery_stops(self):
+            app, db, _ = make_app()
+            lid = db.create_link(hash_token(new_token()), 1,
+                                 [(10, "u", "a"), (11, "v", "b"),
+                                  (12, "w", "c")])
+            orig_copy = app.copy_message
+
+            async def copy_then_ban(chat_id, from_chat_id, message_id,
+                                    **kwargs):
+                result = await orig_copy(chat_id, from_chat_id,
+                                         message_id, **kwargs)
+                db.set_banned(3, True, banned_by=1)
+                return result
+            app.copy_message = copy_then_ban
+            user = FakeUser(3)
+            await app._open_link(FakeMessage(user),
+                                 db.get_link_by_id(lid), user)
+            self.assertEqual([c[2] for c in app.copies], [10])
+            self.assertIsNone(db._one(
+                "SELECT 1 FROM delivery_reservations WHERE link_id=?",
+                (lid,)))
+
+        async def test_broadcast_copy_source_gone_aborts(self):
+            app, db, _ = make_app()
+            for uid in (3, 4, 5, 6, 7):
+                db.upsert_user(uid, f"u{uid}", "U")
+            bid = db.create_broadcast(1, "copy", None, -1001, 77,
+                                      [3, 4, 5, 6, 7],
+                                      progress_chat_id=1,
+                                      progress_message_id=99)
+
+            class MessageIdInvalid(Exception):
+                pass
+            app.copy_failures[77] = MessageIdInvalid("gone")
+            await app._process_broadcast_batch()
+            progress = db.broadcast_progress(bid)
+            self.assertEqual(progress["failed"], 1)
+            self.assertEqual(progress["cancelled"], 4)
+            self.assertEqual(progress["pending"], 0)
+            self.assertTrue(any("dibatalkan" in t
+                                for _chat, t in app.sent))
+
+        async def test_genlink_multiword_options_shlex(self):
+            app, db, _ = make_app()
+            admin = FakeUser(1)
+            source = FakeMessage(admin)
+            source.media = object()
+            msg = FakeMessage(
+                admin,
+                text='/genlink --label "Ebook Bisnis 2026" '
+                     '--category "Film Action" --public',
+                command=["genlink", "--label", '"Ebook', "Bisnis",
+                         '2026"', "--category", '"Film', 'Action"',
+                         "--public"])
+            msg.reply_to_message = source
+            await app._handlers["genlink"](app, msg)
+            row = db._one("SELECT * FROM links ORDER BY id DESC LIMIT 1")
+            self.assertEqual(row["label"], "Ebook Bisnis 2026")
+            self.assertEqual(row["category"], "Film Action")
+            self.assertEqual(row["public"], 1)
+            bad = FakeMessage(admin, text='/genlink --label "tidak tutup',
+                              command=["genlink"])
+            bad.reply_to_message = source
+            await app._handlers["genlink"](app, bad)
+            self.assertTrue(any("kutip" in t for t, _ in bad.replies))
+
+        async def test_banned_by_rules_and_stats_scope(self):
+            app, db, _ = make_app()
+            admin, owner = FakeUser(2), FakeUser(1)
+
+            async def cmd(user, name, target):
+                msg = FakeMessage(user, command=[name, str(target)])
+                await app._handlers["ban"](app, msg)
+                return msg
+            await cmd(admin, "ban", 3)
+            self.assertTrue(db.is_banned(3))
+            self.assertEqual(db.banned_by(3), 2)
+            await cmd(admin, "unban", 3)  # ban buatannya sendiri
+            self.assertFalse(db.is_banned(3))
+            self.assertIsNone(db.banned_by(3))
+            await cmd(owner, "ban", 4)
+            msg = await cmd(admin, "unban", 4)  # ban owner: ditolak
+            self.assertTrue(db.is_banned(4))
+            db.set_banned(5, True)  # legacy banned_by NULL
+            await cmd(admin, "unban", 5)
+            self.assertTrue(db.is_banned(5))
+            await cmd(owner, "unban", 5)
+            self.assertFalse(db.is_banned(5))
+            # Premium & pembeli tidak bisa diban admin non-owner.
+            db.upsert_user(6, "p", "P")
+            db._run("UPDATE users SET premium_until=? WHERE user_id=6",
+                    (int(time.time()) + 86400,))
+            await cmd(admin, "ban", 6)
+            self.assertFalse(db.is_banned(6))
+            db.record_payment_received("c-buyer", 7, None, 100, "XTR",
+                                       "premium:100:30")
+            db._run("UPDATE purchases SET status='fulfilled' "
+                    "WHERE charge_id='c-buyer'")
+            await cmd(admin, "ban", 7)
+            self.assertFalse(db.is_banned(7))
+            # Statistik admin non-owner: hanya link sendiri.
+            db.create_link(hash_token(new_token()), 1, [(10, "u", "a")])
+            db.create_link(hash_token(new_token()), 2, [(11, "v", "b")])
+            msg = FakeMessage(admin, command=["stats"])
+            await app._handlers["stats"](app, msg)
+            text = msg.replies[0][0]
+            self.assertIn("milikmu", text)
+            self.assertNotIn("Stars", text)
+            msg = FakeMessage(admin, command=["users"])
+            await app._handlers["stats"](app, msg)
+            self.assertTrue(any("khusus owner" in t
+                                for t, _ in msg.replies))
+            query = FakeQuery(admin, "menu:stats")
+            await app._handlers["menu_button"](app, query)
+            text = query.message.replies[0][0]
+            self.assertIn("milikmu", text)
+            self.assertNotIn("Stars", text)
+
+        async def test_strict_respects_assignment_lock(self):
+            t0 = 259200 * 1000
+            clock = [float(t0)]
+            app, db, _cfg = make_app(
+                clock=lambda: clock[0],
+                force_sub_pool=[-10, -11, -12, -13], force_sub_active=2,
+                force_sub_rotate_days=3, force_sub_mode="strict",
+                force_sub_lock_days=30)
+            app.joined[3] = {-10, -11}
+            self.assertEqual(await app._force_sub_ok(3), [])
+            clock[0] = t0 + 4 * 86400  # rotasi pindah ke -12,-13
+            self.assertEqual(await app._force_sub_ok(3), [])
+            app.joined[3] = {-10}  # left assignment: strict realtime
+            self.assertEqual(await app._force_sub_ok(3), [-11])
+
+        def test_chmod_existing_parent_untouched(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                parent = os.path.join(tmp, "shared")
+                os.makedirs(parent)
+                os.chmod(parent, 0o755)
+                db = DB(os.path.join(parent, "bot.db"))
+                db.close()
+                self.assertEqual(
+                    os.stat(parent).st_mode & 0o777, 0o755)
+                fresh = os.path.join(tmp, "fresh")
+                db = DB(os.path.join(fresh, "bot.db"))
+                db.close()
+                self.assertEqual(os.stat(fresh).st_mode & 0o777, 0o700)
+
+        def test_windows_lock_fallback(self):
+            import app.db as db_module
+            calls = []
+
+            class FakeMsvcrt:
+                LK_NBLCK = 2
+
+                @staticmethod
+                def locking(fd, mode, nbytes):
+                    calls.append((mode, nbytes))
+                    if len(calls) > 1:
+                        raise OSError("locked")
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "bot.db")
+                with mock.patch.object(db_module, "fcntl", None), \
+                        mock.patch.object(db_module, "msvcrt",
+                                          FakeMsvcrt):
+                    db = DB(path)
+                    with self.assertRaises(RuntimeError):
+                        DB(path)
+                    db.close()
+            self.assertEqual(calls[0], (2, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -191,7 +191,7 @@ dan biarkan bot yang bekerja untukmu.
 
 - **Python ≥3.10** (rekomendasi 3.12). Pakai venv: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python main.py`.
 - **Inline mode**: aktifkan sekali di @BotFather (`/mybots` → Bot Settings → Inline Mode → ON) agar pencarian `@namabot kata_kunci` bekerja. Katalog juga bisa dibuka dengan `/catalog` atau `/katalog`.
-- **Admin non-owner** hanya mengelola link buatannya sendiri; **/batch, broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund khusus owner**.
+- **Admin non-owner** hanya mengelola link buatannya sendiri, hanya melihat statistik linknya, dan hanya bisa ban user biasa non-premium/non-pembeli serta mencabut ban buatannya sendiri; **/batch, /users, broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund khusus owner**.
 - **Revoke link berbayar** mencabut link pribadi semua pembeli; owner menerima daftar pembeli terdampak untuk refund. `/extend` induk ikut memperpanjang link pembeli.
 - **Password** minimal 6 karakter dan tidak boleh berbentuk perintah bot (`/premium` dll.); 20 tebakan salah/10 menit mengunci link 30 menit dan meng-alarm owner.
 - **Pengiriman parsial** memakai jurnal per item: retry hanya mengirim sisa file, kuota hanya kembali bila nol file terkirim.
@@ -384,7 +384,7 @@ rewritten from scratch with a whole new league of features.
 
 - **Python ≥3.10** (3.12 recommended); use a venv.
 - Enable **inline mode** once in @BotFather for `@botname keyword` catalog search; `/catalog` and `/katalog` also work.
-- **Non-owner admins** manage only their own links; **/batch, broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund are owner-only**.
+- **Non-owner admins** manage only their own links, see only their own link statistics, and can only ban ordinary non-premium/non-buyer users and lift their own bans; **/batch, /users, broadcast, /cancelbroadcast, /resetfsub, /backup, /export, /refund are owner-only**.
 - Revoking a paid link cascades to every buyer's private link (owner gets the affected-buyer list for refunds); extending the parent extends buyer links.
 - Passwords need ≥6 characters and must not look like a bot command (`/premium` etc.); 20 wrong guesses/10 min locks the link for 30 min with an owner alarm.
 - Partial deliveries use a per-item journal: retries send only the missing files; quota is returned only when zero files were delivered.
